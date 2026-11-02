@@ -14,7 +14,6 @@
   <p id="notice" hidden></p>
 
   <section class="controls">
-
     <div class="setting">
       <span>Imposters</span>
       <div class="stepper">
@@ -28,7 +27,7 @@
     <p id="start-hint" class="muted"></p>
     <button id="end" class="btn" type="button" hidden>End round</button>
     <button id="toggle-roles" class="btn ghost" type="button" hidden>Show roles</button>
-    <button id="clear" class="link" type="button">Reset Players</button>
+    <button id="clear" class="link" type="button">Reset players</button>
   </section>
 
   <section>
@@ -47,7 +46,6 @@
   let game = {};
   let showRoles = false;
 
-  $("join-url").textContent = new URL("./", location.href).href.replace(/^https?:\/\//, "");
 
   function notice(text) {
     $("notice").textContent = text;
