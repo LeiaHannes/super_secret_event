@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>HOST: Among Us</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
@@ -14,6 +15,21 @@
   <p id="notice" hidden></p>
 
   <section class="controls">
+    <!-- Shown during a meeting -->
+    <div id="meeting-panel" class="meeting-live" hidden>
+      <p id="meeting-label" class="meeting-label"></p>
+      <p id="meeting-info"></p>
+      <p id="host-result" class="host-result" hidden></p>
+      <button id="vote-end" class="btn" type="button">End voting now</button>
+      <button id="meeting-end" class="btn" type="button">End meeting</button>
+    </div>
+
+    <!-- Shown while a sabotage is active -->
+    <div id="sab-panel" class="setting sabotage-live" hidden>
+      <span id="sab-label"></span>
+      <button id="sab-clear" class="btn" type="button">Mark fixed</button>
+    </div>
+
     <div class="setting">
       <span>Imposters</span>
       <div class="stepper">
@@ -21,6 +37,26 @@
         <output id="imp-count">1</output>
         <button id="imp-plus" type="button" aria-label="More imposters">+</button>
       </div>
+    </div>
+
+    <div class="setting">
+      <label for="kill-cd">Kill cooldown (seconds)</label>
+      <input id="kill-cd" type="number" min="0" max="600" step="5" inputmode="numeric">
+    </div>
+
+    <div class="setting">
+      <label for="sab-cd">Sabotage cooldown (seconds)</label>
+      <input id="sab-cd" type="number" min="0" max="600" step="5" inputmode="numeric">
+    </div>
+
+    <div class="setting">
+      <label for="vote-time">Voting time (seconds)</label>
+      <input id="vote-time" type="number" min="15" max="600" step="15" inputmode="numeric">
+    </div>
+
+    <div class="setting">
+      <label for="confirm-ejects">Reveal role when ejected</label>
+      <input id="confirm-ejects" type="checkbox">
     </div>
 
     <button id="start" class="btn" type="button">Start game</button>
@@ -41,11 +77,24 @@
   import { db, configured, ref, onValue, set, update, remove, PLAYER_COLORS } from "./firebase.js";
 
   const MIN_PLAYERS = 3; // lower this temporarily if you want to test with fewer devices
+  const DEFAULT_KILL_COOLDOWN = 30;     // seconds
+  const DEFAULT_SABOTAGE_COOLDOWN = 60; // seconds
+  const DEFAULT_VOTING_TIME = 120;      // seconds
+  const SABOTAGE_NAMES = { o2: "O2", lights: "Lights" };
+
   const $ = (id) => document.getElementById(id);
 
   let game = {};
   let showRoles = false;
 
+  // Use Firebase's clock so timers match on every phone.
+  let serverOffset = 0;
+  const now = () => Date.now() + serverOffset;
+  const formatTime = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+  const killCooldown = () => game.killCooldown ?? DEFAULT_KILL_COOLDOWN;
+  const sabotageCooldown = () => game.sabotageCooldown ?? DEFAULT_SABOTAGE_COOLDOWN;
+  const votingTime = () => game.votingTime ?? DEFAULT_VOTING_TIME;
 
   function notice(text) {
     $("notice").textContent = text;
@@ -56,17 +105,32 @@
     notice("Paste your Firebase settings (including databaseURL) into firebase.js, then reload this page.");
     $("status").textContent = "Not set up";
   } else {
+    onValue(ref(db, ".info/serverTimeOffset"), (snap) => { serverOffset = snap.val() || 0; });
+
     onValue(ref(db, "game"), (snap) => {
       game = snap.val() || {};
       if (!game.status) {
-        update(ref(db, "game"), { status: "lobby", imposters: game.imposters || 1 });
+        update(ref(db, "game"), {
+          status: "lobby",
+          imposters: game.imposters || 1,
+          killCooldown: killCooldown(),
+          sabotageCooldown: sabotageCooldown(),
+          votingTime: votingTime(),
+          confirmEjects: true,
+        });
         return;
       }
       notice("");
+      referee();
       render();
     }, () => {
       notice("The database refused the connection. Make sure its rules allow reading and writing.");
     });
+
+    // Checks the voting timer and refreshes the countdown twice a second.
+    setInterval(() => {
+      if (game.meeting) { referee(); updateMeetingInfo(); }
+    }, 500);
   }
 
   const maxImposters = (n) => Math.max(1, Math.floor((n - 1) / 2));
@@ -75,31 +139,197 @@
     return Object.entries(game.players || {}).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
   }
 
+  const aliveIds = () => Object.entries(game.players || {})
+    .filter(([, p]) => p.role && !p.dead)
+    .map(([id]) => id);
+
+  // ---------- Referee: the host decides meetings, votes and wins ----------
+  function referee() {
+    if (game.status !== "playing") return;
+    const m = game.meeting;
+
+    if (m && !m.id) {
+      // Leftover scrap with no real meeting behind it; clean it up.
+      set(ref(db, "game/meeting"), null);
+      return;
+    }
+
+    if (m) {
+      // A new meeting (from a phone or the ESP32 button): start the voting timer.
+      if (!m.phase) {
+        update(ref(db, "game"), {
+          "meeting/phase": "voting",
+          "meeting/votingEndsAt": now() + votingTime() * 1000,
+        });
+        return;
+      }
+      // Count votes once everyone alive has voted or time runs out.
+      if (m.phase === "voting") {
+        const alive = aliveIds();
+        const allVoted = alive.every((id) => m.votes?.[id]);
+        if (allVoted || now() >= (m.votingEndsAt || 0)) countVotes();
+      }
+      return;
+    }
+
+    checkWin();
+  }
+
+  let countedMeeting = null;
+
+  // Most votes is ejected. A tie, or as many skips as the top player, means no one is ejected.
+  // Players who didn't vote count as skips.
+  function countVotes() {
+    const m = game.meeting;
+    if (!m || m.phase !== "voting" || countedMeeting === m.id) return;
+    countedMeeting = m.id;
+
+    const players = game.players || {};
+    const alive = aliveIds();
+    const counts = {};
+    let skips = 0;
+    for (const id of alive) {
+      const vote = m.votes?.[id];
+      if (vote && vote !== "skip" && alive.includes(vote)) counts[vote] = (counts[vote] || 0) + 1;
+      else skips++;
+    }
+
+    let top = null, topVotes = 0, tie = false;
+    for (const [id, n] of Object.entries(counts)) {
+      if (n > topVotes) { top = id; topVotes = n; tie = false; }
+      else if (n === topVotes) tie = true;
+    }
+
+    let reason = "skipped", ejected = null;
+    if (top && topVotes >= skips) {
+      if (tie || topVotes === skips) reason = "tie";
+      else { reason = "ejected"; ejected = top; }
+    }
+
+    const changes = {
+      "meeting/phase": "results",
+      "meeting/result": {
+        reason,
+        counts,
+        skips,
+        ejected,
+        ejectedName: ejected ? players[ejected].name : null,
+        ejectedRole: ejected ? players[ejected].role : null,
+      },
+    };
+    if (ejected) {
+      changes[`players/${ejected}/dead`] = true;
+      changes[`players/${ejected}/ejected`] = true;
+    }
+    update(ref(db, "game"), changes);
+  }
+
+  // Crew wins when every imposter is dead or ejected.
+  // Imposters win when they equal or outnumber the living crewmates.
+  function checkWin() {
+    const inRound = Object.values(game.players || {}).filter((p) => p.role);
+    if (!inRound.length) return;
+    const alive = inRound.filter((p) => !p.dead);
+    const imps = alive.filter((p) => p.role === "imposter").length;
+    const crew = alive.length - imps;
+
+    let winner = null;
+    if (imps === 0) winner = "crewmates";
+    else if (imps >= crew) winner = "imposters";
+    if (winner) update(ref(db, "game"), { status: "ended", winner, sabotage: null });
+  }
+
+  // ---------- Screen ----------
+  // Don't overwrite a box while the host is typing in it.
+  function syncInput(id, value) {
+    if (document.activeElement !== $(id)) $(id).value = value;
+  }
+
+  function resultText(r) {
+    if (!r) return "";
+    if (!r.ejected) return r.reason === "tie" ? "Tie vote. No one was ejected." : "No one was ejected.";
+    const reveal = game.confirmEjects !== false
+      ? ` They ${r.ejectedRole === "imposter" ? "were an Imposter" : "were not an Imposter"}.`
+      : "";
+    return `${r.ejectedName} was ejected.${reveal}`;
+  }
+
+  function updateMeetingInfo() {
+    const m = game.meeting;
+    if (!m || game.status !== "playing") return;
+    if (m.phase === "results") {
+      $("meeting-info").textContent = "Press End meeting when everyone’s ready to go back.";
+      return;
+    }
+    const alive = aliveIds();
+    const voted = alive.filter((id) => m.votes?.[id]).length;
+    const left = Math.max(0, Math.ceil(((m.votingEndsAt || 0) - now()) / 1000));
+    $("meeting-info").textContent = `${voted} of ${alive.length} voted, ${formatTime(left)} left`;
+  }
+
   function render() {
     const players = sortedPlayers();
     const n = players.length;
     const playing = game.status === "playing";
+    const ended = game.status === "ended";
     const max = maxImposters(n);
     const k = Math.min(game.imposters || 1, max);
+    const winnerText = game.winner === "imposters" ? "Imposters win" : "Crewmates win";
 
-    $("status").textContent = playing ? "Game in progress" : "Lobby open";
-    $("status").classList.toggle("live", playing);
+    $("status").textContent = ended ? winnerText : !playing ? "Lobby open" : game.meeting ? "Meeting" : "Game in progress";
+    $("status").classList.toggle("live", playing || ended);
     $("count").textContent = n === 1 ? "1 player" : `${n} players`;
 
     $("imp-count").textContent = k;
-    $("imp-minus").disabled = playing || k <= 1;
-    $("imp-plus").disabled = playing || k >= max;
+    $("imp-minus").disabled = playing || ended || k <= 1;
+    $("imp-plus").disabled = playing || ended || k >= max;
 
-    $("start").hidden = playing;
+    syncInput("kill-cd", killCooldown());
+    syncInput("sab-cd", sabotageCooldown());
+    syncInput("vote-time", votingTime());
+    $("confirm-ejects").checked = game.confirmEjects !== false;
+
+    const meeting = playing ? game.meeting : null;
+    $("meeting-panel").hidden = !meeting;
+    if (meeting) {
+      const caller = game.players?.[meeting.by]?.name || "someone";
+      $("meeting-label").textContent = meeting.kind === "report"
+        ? `Body reported by ${caller}`
+        : `Emergency meeting called by ${caller}`;
+      const results = meeting.phase === "results";
+      $("vote-end").hidden = results;
+      $("host-result").hidden = !results;
+      $("host-result").textContent = results ? resultText(meeting.result) : "";
+      updateMeetingInfo();
+    }
+
+    const sab = playing ? game.sabotage : null;
+    $("sab-panel").hidden = !sab;
+    if (sab) $("sab-label").textContent = `${SABOTAGE_NAMES[sab.type] || sab.type} sabotage in progress`;
+
+    $("start").hidden = playing || ended;
     $("start").disabled = n < MIN_PLAYERS;
-    $("start-hint").textContent = playing
-      ? ""
-      : n < MIN_PLAYERS
-        ? `You need at least ${MIN_PLAYERS} players to start.`
-        : `${k} imposter${k > 1 ? "s" : ""} among ${n} players.`;
-    $("end").hidden = !playing;
+    $("end").hidden = !(playing || ended);
+    $("end").textContent = ended ? "Back to lobby" : "End round";
     $("toggle-roles").hidden = !playing;
     $("toggle-roles").textContent = showRoles ? "Hide roles" : "Show roles";
+
+    if (ended) {
+      const imps = players.filter(([, p]) => p.role === "imposter").map(([, p]) => p.name);
+      $("start-hint").textContent = `${winnerText}! The imposter${imps.length > 1 ? "s were" : " was"} ${imps.join(" and ")}.`;
+    } else if (playing) {
+      // Who's alive only shows when roles are showing (the laptop may be visible to everyone).
+      const alive = players.filter(([, p]) => !p.dead);
+      const aliveImps = alive.filter(([, p]) => p.role === "imposter").length;
+      const aliveCrew = alive.length - aliveImps;
+      $("start-hint").textContent = showRoles
+        ? `Alive: ${aliveCrew} crewmate${aliveCrew === 1 ? "" : "s"}, ${aliveImps} imposter${aliveImps === 1 ? "" : "s"}.`
+        : "";
+    } else {
+      $("start-hint").textContent = n < MIN_PLAYERS
+        ? `You need at least ${MIN_PLAYERS} players to start.`
+        : `${k} imposter${k > 1 ? "s" : ""} among ${n} players.`;
+    }
 
     $("empty").hidden = n > 0;
     $("roster").replaceChildren(...players.map(([id, p]) => {
@@ -115,11 +345,18 @@
 
       li.append(dot, name);
 
-      if (playing && showRoles && p.role) {
+      if (((playing && showRoles) || ended) && p.role) {
         const tag = document.createElement("span");
         tag.className = `tag ${p.role}`;
         tag.textContent = p.role === "imposter" ? "Imposter" : "Crewmate";
         li.append(" ", tag);
+
+        if (p.dead) {
+          const deadTag = document.createElement("span");
+          deadTag.className = "tag dead";
+          deadTag.textContent = p.ejected ? "Ejected" : "Dead";
+          li.append(" ", deadTag);
+        }
       }
 
       const kick = document.createElement("button");
@@ -136,6 +373,7 @@
     }));
   }
 
+  // ---------- Settings ----------
   function changeImposters(delta) {
     const n = Object.keys(game.players || {}).length;
     const current = Math.min(game.imposters || 1, maxImposters(n));
@@ -145,30 +383,93 @@
   $("imp-minus").addEventListener("click", () => changeImposters(-1));
   $("imp-plus").addEventListener("click", () => changeImposters(1));
 
+  // Number boxes save when the host leaves the box or presses Enter.
+  function bindSeconds(inputId, key, min) {
+    $(inputId).addEventListener("change", () => {
+      const seconds = Math.min(600, Math.max(min, Math.round(Number($(inputId).value) || 0)));
+      $(inputId).value = seconds;
+      set(ref(db, `game/${key}`), seconds);
+    });
+  }
+  bindSeconds("kill-cd", "killCooldown", 0);
+  bindSeconds("sab-cd", "sabotageCooldown", 0);
+  bindSeconds("vote-time", "votingTime", 15);
+
+  $("confirm-ejects").addEventListener("change", () => {
+    set(ref(db, "game/confirmEjects"), $("confirm-ejects").checked);
+  });
+
+  // ---------- Round controls ----------
+  // Clears everything that belongs to one round.
+  function roundReset(changes) {
+    changes.sabotage = null;
+    changes.sabotageReadyAt = null;
+    changes.meeting = null;
+    changes.winner = null;
+    for (const id of Object.keys(game.players || {})) {
+      changes[`players/${id}/role`] = null;
+      changes[`players/${id}/killReadyAt`] = null;
+      changes[`players/${id}/dead`] = null;
+      changes[`players/${id}/diedAt`] = null;
+      changes[`players/${id}/ejected`] = null;
+    }
+    return changes;
+  }
+
   // The host picks roles once and writes them all in a single update,
   // so every phone sees the same result at the same moment.
+  // Imposters start on a full kill cooldown, and the first sabotage unlocks after the sabotage cooldown.
   $("start").addEventListener("click", () => {
     const ids = Object.keys(game.players || {});
     const k = Math.min(game.imposters || 1, maxImposters(ids.length));
+    const t = now();
 
     for (let i = ids.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [ids[i], ids[j]] = [ids[j], ids[i]];
     }
 
-    const changes = { status: "playing" };
-    ids.forEach((id, i) => { changes[`players/${id}/role`] = i < k ? "imposter" : "crewmate"; });
+    const changes = roundReset({ status: "playing" });
+    changes.sabotageReadyAt = t + sabotageCooldown() * 1000;
+    ids.forEach((id, i) => {
+      const isImp = i < k;
+      changes[`players/${id}/role`] = isImp ? "imposter" : "crewmate";
+      changes[`players/${id}/killReadyAt`] = isImp ? t + killCooldown() * 1000 : null;
+    });
 
     showRoles = false;
     update(ref(db, "game"), changes);
   });
 
-  // Back to the lobby with the same players, roles cleared.
-  $("end").addEventListener("click", () => {
-    if (!confirm("End this round and send everyone back to the lobby?")) return;
-    const changes = { status: "lobby" };
-    for (const id of Object.keys(game.players || {})) changes[`players/${id}/role`] = null;
+  $("vote-end").addEventListener("click", () => countVotes());
+
+  // Ends the meeting. Living imposters go back to a full kill cooldown and the sabotage cooldown restarts.
+  // If this leaves a winner, the referee ends the game right after.
+  $("meeting-end").addEventListener("click", () => {
+    if (game.meeting?.phase !== "results" && !confirm("Voting isn’t finished. End the meeting with no result?")) return;
+    const t = now();
+    const changes = {
+      meeting: null,
+      sabotageReadyAt: t + sabotageCooldown() * 1000,
+    };
+    for (const [id, p] of Object.entries(game.players || {})) {
+      if (p.role === "imposter" && !p.dead) changes[`players/${id}/killReadyAt`] = t + killCooldown() * 1000;
+    }
     update(ref(db, "game"), changes);
+  });
+
+  // Ends the sabotage for everyone. The sabotage cooldown starts again from now.
+  $("sab-clear").addEventListener("click", () => {
+    update(ref(db, "game"), {
+      sabotage: null,
+      sabotageReadyAt: now() + sabotageCooldown() * 1000,
+    });
+  });
+
+  // Back to the lobby with the same players.
+  $("end").addEventListener("click", () => {
+    if (game.status === "playing" && !confirm("End this round and send everyone back to the lobby?")) return;
+    update(ref(db, "game"), roundReset({ status: "lobby" }));
   });
 
   $("toggle-roles").addEventListener("click", () => {
@@ -178,7 +479,9 @@
 
   $("clear").addEventListener("click", () => {
     if (!confirm("Remove every player and reopen the lobby?")) return;
-    update(ref(db, "game"), { players: null, status: "lobby" });
+    update(ref(db, "game"), {
+      players: null, status: "lobby", sabotage: null, sabotageReadyAt: null, meeting: null, winner: null,
+    });
   });
 </script>
 </body>

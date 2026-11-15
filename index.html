@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Ducks Among Us</title>
+<link rel="stylesheet" href="style.css">
+<!-- QR code scanner library (adds a global called Html5Qrcode) -->
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 </head>
 <body>
 <main>
@@ -40,22 +43,110 @@
     <p class="muted">You can join when the host opens the next round. This page updates on its own.</p>
   </section>
 
+  <!-- Main game screen. Crewmates and imposters see the same thing here,
+       except imposter controls inside the hidden role card. -->
   <section id="role" class="screen" hidden>
+    <!-- Stays on screen while a sabotage is active, after the popup is dismissed -->
+    <div id="sabotage-banner" class="sabotage-banner" hidden>
+      <p id="banner-title" class="sabotage-banner-title"></p>
+      <p id="banner-text"></p>
+    </div>
+
+    <p id="dead-banner" class="dead-banner" hidden>You’re dead. You can still do tasks, but you can’t report bodies or talk.</p>
+
+    <div class="scanner">
+      <div id="reader"></div>
+      <div id="camera-off" class="camera-off" hidden>
+        <p id="camera-msg"></p>
+        <button id="camera-start" class="btn" type="button">Turn on camera</button>
+      </div>
+    </div>
+    <p id="scan-result" class="scan-result" aria-live="polite">Point your camera at a task’s QR code.</p>
+
+    <div id="alive-actions" class="game-actions">
+      <button id="report" class="btn report" type="button">Report body</button>
+      <button id="dead" class="btn ghost" type="button">I’m dead</button>
+    </div>
+
     <p id="role-warning"></p>
     <button id="reveal" type="button" aria-expanded="false">Show role</button>
     <div id="role-card" hidden>
       <p id="role-you"></p>
       <h1 id="role-title"></h1>
       <p id="role-note"></p>
+
+      <!-- Only shown to living imposters -->
+      <div id="imp-actions" hidden>
+        <button id="kill" class="btn kill" type="button">Kill</button>
+        <p id="kill-status"></p>
+
+        <h2>Sabotage</h2>
+        <div class="sabotage-buttons">
+          <button class="btn sab" type="button" data-type="o2">O2</button>
+          <button class="btn sab" type="button" data-type="lights">Lights</button>
+        </div>
+        <p id="sab-status"></p>
+      </div>
     </div>
+  </section>
+
+  <section id="meeting" class="screen center" hidden>
+    <h1 id="meeting-title"></h1>
+    <p id="meeting-by"></p>
+    <p id="meeting-timer" class="meeting-timer"></p>
+    <p id="meeting-dead" class="dead-banner" hidden>You’re dead. You can watch, but stay quiet and don’t vote.</p>
+
+    <!-- Voting: shown to living players who haven't voted yet -->
+    <div id="vote-area" class="vote-area" hidden>
+      <h2>Who’s the imposter?</h2>
+      <ul id="vote-list" class="vote-list"></ul>
+      <button id="vote-confirm" class="btn" type="button" disabled>Choose someone</button>
+    </div>
+    <p id="vote-status" class="muted"></p>
+
+    <!-- Results: shown to everyone after voting ends -->
+    <div id="results" class="results" hidden>
+      <h2 id="result-title"></h2>
+      <p id="result-role"></p>
+      <ul id="result-counts" class="roster"></ul>
+      <p class="muted">Waiting for the host to end the meeting.</p>
+    </div>
+  </section>
+
+  <section id="ended" class="screen center" hidden>
+    <h1 id="ended-title"></h1>
+    <p id="ended-you" class="ended-you"></p>
+    <p id="ended-imps"></p>
+    <p class="muted">Waiting for the host to start the next round.</p>
   </section>
 </main>
 
+<!-- Sabotage popup: shown to everyone (imposters too, so their phone doesn't give them away) -->
+<div id="alert" class="alert" role="alertdialog" aria-labelledby="alert-title" aria-describedby="alert-text" hidden>
+  <div class="alert-box">
+    <h2 id="alert-title"></h2>
+    <p id="alert-text"></p>
+    <button id="alert-ok" class="btn" type="button">Got it</button>
+  </div>
+</div>
+
 <script type="module">
-  import { db, configured, ref, onValue, push, set, remove, serverTimestamp, PLAYER_COLORS } from "./firebase.js";
+  import { db, configured, ref, onValue, push, set, update, remove, runTransaction, serverTimestamp, PLAYER_COLORS } from "./firebase.js";
+
+  // What each sabotage tells the crew. Edit the text to match where things are in your house.
+  const SABOTAGES = {
+    o2: {
+      title: "Oxygen sabotaged!",
+      text: "Oxygen is running out. Two crewmates need to get to the O2 stations and fix them.",
+    },
+    lights: {
+      title: "Lights sabotaged!",
+      text: "The lights are out. Someone needs to get to the electrical panel and fix them.",
+    },
+  };
 
   const $ = (id) => document.getElementById(id);
-  const SCREENS = ["loading", "setup", "join", "lobby", "busy", "role"];
+  const SCREENS = ["loading", "setup", "join", "lobby", "busy", "role", "meeting", "ended"];
 
   // Remember who this phone is, so a refresh or a sleeping phone rejoins as the same player.
   const saved = (key) => ({
@@ -69,6 +160,11 @@
   let myId = savedId.get();
   let joining = false;
   let game = {};
+
+  // Phones' clocks can disagree by seconds, so timers use Firebase's clock instead.
+  let serverOffset = 0;
+  const now = () => Date.now() + serverOffset;
+  const formatTime = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
   $("name").value = savedName.get() || "";
 
@@ -84,6 +180,8 @@
       $("loading-note").textContent = "Still connecting. Check that databaseURL in firebase.js is correct.";
     }, 8000);
 
+    onValue(ref(db, ".info/serverTimeOffset"), (snap) => { serverOffset = snap.val() || 0; });
+
     onValue(ref(db, "game"), (snap) => {
       clearTimeout(slow);
       game = snap.val() || {};
@@ -93,6 +191,8 @@
       $("loading-note").textContent = "The database refused the connection. Make sure its rules allow reading and writing.";
       show("loading");
     });
+
+    setInterval(tick, 250);
   }
 
   function render() {
@@ -106,22 +206,35 @@
       savedId.clear();
     }
 
-    if (!me) { show(status === "lobby" ? "join" : "busy"); return; }
-    if (status === "lobby") { renderLobby(me, players); show("lobby"); return; }
-    if (me.role) { renderRole(me, players); show("role"); return; }
-    show("busy");
+    const inGame = Boolean(me && status === "playing" && me.role);
+    renderSabotage(inGame && !game.meeting);
+    if (status !== "ended") delete document.body.dataset.winner;
+
+    if (!me) show(status === "lobby" ? "join" : "busy");
+    else if (status === "lobby") { renderLobby(me, players); show("lobby"); }
+    else if (!me.role) show("busy");
+    else if (status === "ended") { renderEnded(me, players); show("ended"); }
+    else if (game.meeting?.id) { renderMeeting(me, players); show("meeting"); }
+    else { renderRole(me, players); show("role"); }
+
+    // The camera only runs on the game screen while the page is visible (saves battery).
+    wantScanner(!$("role").hidden && document.visibilityState === "visible" && !cameraBlocked);
   }
 
   function sortedPlayers(players) {
     return Object.entries(players).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
   }
 
-  function playerItem(p, isMe) {
-    const li = document.createElement("li");
+  function makeDot(color) {
     const dot = document.createElement("span");
     dot.className = "dot";
-    dot.style.setProperty("--c", PLAYER_COLORS[(p.color || 0) % PLAYER_COLORS.length]);
-    li.append(dot, p.name + (isMe ? " (you)" : ""));
+    dot.style.setProperty("--c", PLAYER_COLORS[(color || 0) % PLAYER_COLORS.length]);
+    return dot;
+  }
+
+  function playerItem(p, isMe) {
+    const li = document.createElement("li");
+    li.append(makeDot(p.color), p.name + (isMe ? " (you)" : ""));
     return li;
   }
 
@@ -146,15 +259,23 @@
     } else {
       $("role-note").textContent = "Finish your tasks and find the imposter.";
     }
+    $("imp-actions").hidden = !isImp || Boolean(me.dead);
+
+    // Dead players keep the scanner (ghosts still do tasks) but lose Report and I'm dead.
+    $("dead-banner").hidden = !me.dead;
+    $("alive-actions").hidden = Boolean(me.dead);
+    if (me.dead) document.body.dataset.dead = ""; else delete document.body.dataset.dead;
+
     $("reveal").dataset.role = me.role;
     if (document.body.dataset.reveal) document.body.dataset.reveal = me.role;
+    tick();
   }
 
   // body gets data-reveal="crewmate" or "imposter" while the role is showing,
-  // which you can use later to style the whole screen.
+  // which you can use to style the whole screen.
   function hideRole() {
     $("role-card").hidden = true;
-    $("reveal").textContent = "Show my role";
+    $("reveal").textContent = "Show role";
     $("reveal").setAttribute("aria-expanded", "false");
     delete document.body.dataset.reveal;
   }
@@ -162,11 +283,323 @@
   $("reveal").addEventListener("click", () => {
     if (!$("role-card").hidden) { hideRole(); return; }
     $("role-card").hidden = false;
-    $("reveal").textContent = "Hide my role";
+    $("reveal").textContent = "Hide role";
     $("reveal").setAttribute("aria-expanded", "true");
     document.body.dataset.reveal = $("reveal").dataset.role;
   });
 
+  // ---------- QR scanner ----------
+  // QR codes for tasks should contain text like "task:wires". Tasks themselves come later.
+  let scanner = null;
+  let scannerOn = false;
+  let scannerWanted = false;
+  let scannerBusy = false;
+  let cameraBlocked = false; // true after the camera fails, until the player taps "Turn on camera"
+
+  function wantScanner(on) {
+    scannerWanted = on;
+    syncScanner();
+  }
+
+  // Starts or stops the camera until it matches what's wanted. Only one start/stop runs at a time.
+  async function syncScanner() {
+    if (scannerBusy) return;
+    scannerBusy = true;
+    try {
+      while (scannerWanted !== scannerOn) {
+        if (scannerWanted) {
+          try {
+            scanner ??= new Html5Qrcode("reader");
+            await scanner.start(
+              { facingMode: "environment" },
+              { fps: 10, qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.7); return { width: s, height: s }; } },
+              onScan,
+              () => {} // called constantly while no code is in view; ignore
+            );
+            scannerOn = true;
+            $("camera-off").hidden = true;
+          } catch {
+            scannerWanted = false;
+            cameraBlocked = true;
+            $("camera-msg").textContent = "The camera didn’t start. Tap below and allow camera access if your phone asks.";
+            $("camera-off").hidden = false;
+          }
+        } else {
+          try { await scanner.stop(); } catch {}
+          scannerOn = false;
+        }
+      }
+    } finally {
+      scannerBusy = false;
+    }
+  }
+
+  $("camera-start").addEventListener("click", () => {
+    cameraBlocked = false;
+    render();
+  });
+
+  // Stop the camera when the phone sleeps or switches apps; start it again on return.
+  document.addEventListener("visibilitychange", () => render());
+
+  let lastScan = { text: "", at: 0 };
+  function onScan(text) {
+    // The camera sees the same code many times a second; only react once every few seconds.
+    if (text === lastScan.text && Date.now() - lastScan.at < 3000) return;
+    lastScan = { text, at: Date.now() };
+    handleCode(text.trim());
+  }
+
+  function handleCode(code) {
+    const task = code.match(/^task:(.+)$/i);
+    $("scan-result").textContent = task
+      ? `Found task “${task[1]}”. Tasks are coming soon.`
+      : "That QR code isn’t part of the game.";
+  }
+
+  // ---------- Report and I'm dead ----------
+  // A meeting only needs id, kind, by and startedAt. The host page fills in the voting timer,
+  // so an ESP32 emergency button can call a meeting the same way.
+  $("report").addEventListener("click", () => {
+    const me = game.players?.[myId];
+    if (!me || me.dead || game.meeting) return;
+    if (!confirm("Report a body? This calls a meeting for everyone.")) return;
+    update(ref(db, "game"), {
+      meeting: {
+        id: push(ref(db, "game/meeting")).key,
+        kind: "report",
+        by: myId,
+        startedAt: serverTimestamp(),
+      },
+      sabotage: null, // calling a meeting ends any active sabotage
+    });
+  });
+
+  $("dead").addEventListener("click", () => {
+    const me = game.players?.[myId];
+    if (!me || me.dead) return;
+    if (me.role === "imposter") {
+      alert("Imposters can’t be killed. Only you can see this message.");
+      return;
+    }
+    if (!confirm("Mark yourself as dead? You can’t undo this for the rest of the round.")) return;
+    update(ref(db, `game/players/${myId}`), { dead: true, diedAt: serverTimestamp() });
+  });
+
+  // ---------- Meetings and voting ----------
+  let buzzedMeeting = null;
+  let selectedVote = null;     // player id or "skip", before confirming
+  let selectedFor = null;      // which meeting the selection belongs to
+
+  function renderMeeting(me, players) {
+    const m = game.meeting;
+    if (selectedFor !== m.id) { selectedFor = m.id; selectedVote = null; }
+
+    const caller = players[m.by]?.name || "Someone";
+    $("meeting-title").textContent = m.kind === "report" ? "Body reported!" : "Emergency meeting!";
+    $("meeting-by").textContent = m.kind === "report" ? `Reported by ${caller}` : `Called by ${caller}`;
+
+    const results = m.phase === "results";
+    const votes = m.votes || {};
+    const alive = sortedPlayers(players).filter(([, p]) => p.role && !p.dead);
+    const votedCount = alive.filter(([id]) => votes[id]).length;
+    const iVoted = Boolean(votes[myId]);
+    const canVote = !results && !me.dead && !iVoted;
+
+    $("meeting-dead").hidden = !me.dead || results;
+    $("vote-area").hidden = !canVote;
+    if (canVote) renderVoteList(alive, votes, players);
+
+    $("vote-status").textContent = results
+      ? ""
+      : iVoted
+        ? `You voted. ${votedCount} of ${alive.length} have voted.`
+        : `${votedCount} of ${alive.length} have voted.`;
+
+    $("results").hidden = !results;
+    if (results) renderResults(m.result || {}, players);
+
+    if (buzzedMeeting !== m.id) {
+      buzzedMeeting = m.id;
+      if (navigator.vibrate) navigator.vibrate([500, 200, 500]); // Android only
+    }
+    tickMeeting();
+  }
+
+  function renderVoteList(alive, votes, players) {
+    const options = [
+      ...alive.map(([id, p]) => ({ id, name: p.name + (id === myId ? " (you)" : ""), color: p.color, voted: Boolean(votes[id]) })),
+      { id: "skip", name: "Skip vote" },
+    ];
+
+    $("vote-list").replaceChildren(...options.map((o) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = o.id === "skip" ? "vote-option skip" : "vote-option";
+      button.setAttribute("aria-pressed", String(selectedVote === o.id));
+      if (o.color !== undefined) button.append(makeDot(o.color));
+
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = o.name;
+      button.append(name);
+
+      // Shows who has voted, never who they voted for.
+      if (o.voted) {
+        const mark = document.createElement("span");
+        mark.className = "voted";
+        mark.textContent = "voted";
+        button.append(mark);
+      }
+
+      button.addEventListener("click", () => { selectedVote = o.id; render(); });
+      li.append(button);
+      return li;
+    }));
+
+    const pick = selectedVote && (selectedVote === "skip" ? "skip" : players[selectedVote]?.name);
+    $("vote-confirm").disabled = !pick;
+    $("vote-confirm").textContent = !pick ? "Choose someone" : pick === "skip" ? "Confirm skip" : `Vote for ${pick}`;
+  }
+
+  // Votes are final. A transaction makes sure the vote only lands in the same, still-open meeting.
+  $("vote-confirm").addEventListener("click", () => {
+    const m = game.meeting;
+    if (!m || !selectedVote) return;
+    const meetingId = m.id;
+    const choice = selectedVote;
+    runTransaction(ref(db, "game/meeting"), (current) => {
+      if (!current || current.id !== meetingId || current.phase === "results") return; // cancel
+      current.votes = current.votes || {};
+      if (current.votes[myId]) return; // already voted
+      current.votes[myId] = choice;
+      return current;
+    });
+  });
+
+  function renderResults(r, players) {
+    const ejectedName = r.ejected === myId ? "You" : r.ejectedName;
+    $("result-title").textContent = r.ejected
+      ? `${ejectedName} ${r.ejected === myId ? "were" : "was"} ejected.`
+      : r.reason === "tie" ? "It’s a tie. No one was ejected." : "No one was ejected.";
+
+    $("result-role").textContent = r.ejected && game.confirmEjects !== false
+      ? `${r.ejectedName} was ${r.ejectedRole === "imposter" ? "an Imposter" : "not an Imposter"}.`
+      : "";
+
+    const rows = Object.entries(r.counts || {}).sort((a, b) => b[1] - a[1]).map(([id, n]) => {
+      const li = document.createElement("li");
+      const p = players[id];
+      li.append(makeDot(p?.color), `${p?.name || "Someone"}: ${n} vote${n === 1 ? "" : "s"}`);
+      return li;
+    });
+    if (r.skips) {
+      const li = document.createElement("li");
+      li.textContent = `Skipped or didn’t vote: ${r.skips}`;
+      rows.push(li);
+    }
+    $("result-counts").replaceChildren(...rows);
+  }
+
+  function tickMeeting() {
+    const m = game.meeting;
+    if (!m || m.phase === "results") { $("meeting-timer").textContent = ""; return; }
+    if (!m.votingEndsAt) { $("meeting-timer").textContent = "Voting is open."; return; }
+    const left = Math.max(0, Math.ceil((m.votingEndsAt - now()) / 1000));
+    $("meeting-timer").textContent = left > 0 ? `Voting ends in ${formatTime(left)}` : "Counting votes…";
+  }
+
+  // ---------- End of game ----------
+  function renderEnded(me, players) {
+    const crewWon = game.winner === "crewmates";
+    document.body.dataset.winner = game.winner;
+    $("ended-title").textContent = crewWon ? "Crewmates win!" : "Imposters win!";
+    const iWon = (me.role === "imposter") !== crewWon;
+    $("ended-you").textContent = iWon ? "You won!" : "You lost.";
+    const imps = Object.values(players).filter((p) => p.role === "imposter").map((p) => p.name);
+    $("ended-imps").textContent = imps.length > 1
+      ? `The imposters were ${imps.join(" and ")}.`
+      : `The imposter was ${imps[0] || "nobody"}.`;
+  }
+
+  // ---------- Sabotage alerts (everyone) ----------
+  let dismissedSabotage = null; // id of the sabotage whose popup this player closed
+  let alertedSabotage = null;   // id of the sabotage we already buzzed for
+
+  function renderSabotage(inGame) {
+    const sab = inGame ? game.sabotage : null;
+    const info = sab ? SABOTAGES[sab.type] : null;
+
+    if (!info) {
+      delete document.body.dataset.sabotage;
+      $("sabotage-banner").hidden = true;
+      $("alert").hidden = true;
+      return;
+    }
+
+    // body gets data-sabotage="o2" or "lights" while a sabotage is active.
+    document.body.dataset.sabotage = sab.type;
+    $("banner-title").textContent = info.title;
+    $("banner-text").textContent = info.text;
+    $("sabotage-banner").hidden = false;
+
+    $("alert-title").textContent = info.title;
+    $("alert-text").textContent = info.text;
+    $("alert").hidden = dismissedSabotage === sab.id;
+
+    if (alertedSabotage !== sab.id) {
+      alertedSabotage = sab.id;
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 300]); // Android only
+    }
+  }
+
+  $("alert-ok").addEventListener("click", () => {
+    dismissedSabotage = game.sabotage?.id || null;
+    $("alert").hidden = true;
+  });
+
+  // ---------- Imposter controls ----------
+  // Runs a few times a second to keep the countdowns current.
+  function tick() {
+    if (game.meeting) tickMeeting();
+
+    const me = myId ? game.players?.[myId] : null;
+    if (!me || me.role !== "imposter" || me.dead || game.status !== "playing") return;
+    const t = now();
+
+    const killLeft = Math.ceil(((me.killReadyAt || 0) - t) / 1000);
+    $("kill").disabled = killLeft > 0;
+    $("kill-status").textContent = killLeft > 0 ? `Kill ready in ${formatTime(killLeft)}` : "Kill ready";
+
+    const sabActive = Boolean(game.sabotage);
+    const sabLeft = Math.ceil(((game.sabotageReadyAt || 0) - t) / 1000);
+    for (const b of document.querySelectorAll(".sab")) b.disabled = sabActive || sabLeft > 0;
+    $("sab-status").textContent = sabActive
+      ? "A sabotage is in progress."
+      : sabLeft > 0 ? `Sabotage ready in ${formatTime(sabLeft)}` : "Sabotage ready";
+  }
+
+  $("kill").addEventListener("click", () => {
+    const me = game.players?.[myId];
+    if (!me || me.dead || game.meeting || (me.killReadyAt || 0) > now()) return;
+    const cooldown = (game.killCooldown ?? 30) * 1000;
+    update(ref(db, `game/players/${myId}`), { killReadyAt: now() + cooldown });
+  });
+
+  for (const button of document.querySelectorAll(".sab")) {
+    button.addEventListener("click", () => {
+      if (game.sabotage || game.meeting || (game.sabotageReadyAt || 0) > now()) return;
+      set(ref(db, "game/sabotage"), {
+        id: push(ref(db, "game/sabotage")).key, // a unique id; doesn't write anything by itself
+        type: button.dataset.type,
+        by: myId,
+        startedAt: serverTimestamp(),
+      });
+    });
+  }
+
+  // ---------- Joining and leaving ----------
   $("join-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = $("join-error");
