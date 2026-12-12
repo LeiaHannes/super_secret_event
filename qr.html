@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR codes</title>
+<!-- QR code maker (adds a global called qrcode) -->
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<style>
+  /* Print-only helper page, kept separate from style.css on purpose. */
+  body { font-family: system-ui, sans-serif; margin: 1.5rem; }
+  .codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 1.5rem; }
+  .code { border: 2px dashed #999; padding: 1rem; text-align: center; break-inside: avoid; }
+  .code svg { width: 100%; height: auto; }
+  .code h2 { margin: .25rem 0; font-size: 1.25rem; }
+  .code p { margin: 0; color: #555; }
+  @media print { .no-print { display: none; } body { margin: 0; } }
+</style>
+</head>
+<body>
+<p class="no-print">Print this page and stick each code up in its room. Rooms come from the host page.
+  <button type="button" onclick="print()">Print</button></p>
+<div id="codes" class="codes"></div>
+
+<script type="module">
+  import { db, configured, ref, onValue, TASKS, STATIONS } from "./firebase.js";
+
+  const codes = [
+    ...TASKS.map((t) => ({ text: `task:${t.id}`, title: t.name, place: t.id })),
+    ...STATIONS.map((s) => ({ text: `fix:${s.id}`, title: s.name, place: s.id })),
+  ];
+
+  function draw(rooms = {}) {
+    document.getElementById("codes").replaceChildren(...codes.map((c) => {
+      const qr = qrcode(0, "M");
+      qr.addData(c.text);
+      qr.make();
+      const card = document.createElement("div");
+      card.className = "code";
+      card.innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+      const title = document.createElement("h2");
+      title.textContent = c.title;
+      const where = document.createElement("p");
+      where.textContent = rooms[c.place] ? `Room: ${rooms[c.place]}` : "Room not set";
+      card.append(title, where);
+      return card;
+    }));
+  }
+
+  draw();
+  if (configured) onValue(ref(db, "game/rooms"), (snap) => draw(snap.val() || {}));
+</script>
+</body>
+</html>

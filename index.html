@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Ducks Among Us</title>
-<link rel="stylesheet" href="style.css">
+<title>Join</title>
+<!-- The stylesheet stays switched off (media="not all") until this phone has joined,
+     so the join page is deliberately plain. show() switches it on. -->
+<link id="theme" rel="stylesheet" href="style.css" media="not all">
 <!-- QR code scanner library (adds a global called Html5Qrcode) -->
 <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 </head>
@@ -19,19 +21,22 @@
     <p class="muted">Paste your Firebase settings (including databaseURL) into firebase.js, then reload this page.</p>
   </section>
 
-  <section id="join" class="screen" hidden>
-    <h1 class="logo">Chuckleducks do Among Us</h1>
+  <!-- Deliberately bare: no title, no styling, nothing about the game. -->
+  <section id="join" hidden>
     <form id="join-form" novalidate>
-      <label for="name">Your name</label>
+      <label for="name">Name</label>
       <input id="name" maxlength="16" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="go">
-      <p id="join-error" class="error" role="alert"></p>
-      <button id="join-btn" type="submit" class="btn">Join game</button>
+      <button id="join-btn" type="submit">Join</button>
+      <p id="join-error" role="alert"></p>
     </form>
   </section>
 
   <section id="lobby" class="screen" hidden>
     <p class="muted">You’re in as</p>
     <h1 id="lobby-name" class="me"></h1>
+    <img id="lobby-crewmate" class="crewmate" alt="">
+    <h2 class="picker-title">Pick your color</h2>
+    <div id="color-picker" class="color-picker"></div>
     <p class="waiting">Waiting for the host to start the game.</p>
     <h2 id="lobby-count"></h2>
     <ul id="lobby-players" class="roster"></ul>
@@ -50,9 +55,19 @@
     <div id="sabotage-banner" class="sabotage-banner" hidden>
       <p id="banner-title" class="sabotage-banner-title"></p>
       <p id="banner-text"></p>
+      <p id="banner-where"></p>
+      <p id="banner-timer" class="sabotage-timer"></p>
     </div>
 
     <p id="dead-banner" class="dead-banner" hidden>You’re dead. You can still do tasks, but you can’t report bodies or talk.</p>
+
+    <!-- Everyone sees the whole crew's progress, like the real game -->
+    <div class="taskbar">
+      <p class="taskbar-label">Crew tasks</p>
+      <div id="taskbar" class="taskbar-track" role="progressbar" aria-label="Crew tasks done" aria-valuemin="0" aria-valuemax="100">
+        <div id="taskbar-fill" class="taskbar-fill"></div>
+      </div>
+    </div>
 
     <div class="scanner">
       <div id="reader"></div>
@@ -63,27 +78,47 @@
     </div>
     <p id="scan-result" class="scan-result" aria-live="polite">Point your camera at a task’s QR code.</p>
 
+    <div class="my-tasks">
+      <h2>Your tasks</h2>
+      <ul id="task-list" class="task-list"></ul>
+      <button id="map-open" class="btn ghost" type="button">Map</button>
+    </div>
+
     <div id="alive-actions" class="game-actions">
-      <button id="report" class="btn report" type="button">Report body</button>
+      <div class="art-buttons">
+        <button id="report" class="art-btn" type="button" data-art="report">
+          <img src="assets/buttons/report.png" alt=""><span>Report body</span>
+        </button>
+        <button id="emergency" class="art-btn" type="button" data-art="emergency">
+          <img src="assets/buttons/emergency.png" alt=""><span id="emergency-label">Emergency</span>
+        </button>
+      </div>
       <button id="dead" class="btn ghost" type="button">I’m dead</button>
     </div>
 
     <p id="role-warning"></p>
     <button id="reveal" type="button" aria-expanded="false">Show role</button>
     <div id="role-card" hidden>
+      <img id="role-crewmate" class="crewmate" alt="">
       <p id="role-you"></p>
       <h1 id="role-title"></h1>
       <p id="role-note"></p>
 
       <!-- Only shown to living imposters -->
       <div id="imp-actions" hidden>
-        <button id="kill" class="btn kill" type="button">Kill</button>
+        <button id="kill" class="art-btn kill" type="button" data-art="kill">
+          <img src="assets/buttons/kill.png" alt=""><span>Kill</span>
+        </button>
         <p id="kill-status"></p>
 
         <h2>Sabotage</h2>
         <div class="sabotage-buttons">
-          <button class="btn sab" type="button" data-type="o2">O2</button>
-          <button class="btn sab" type="button" data-type="lights">Lights</button>
+          <button class="art-btn sab" type="button" data-type="o2" data-art="o2">
+            <img src="assets/buttons/o2.png" alt=""><span>O2</span>
+          </button>
+          <button class="art-btn sab" type="button" data-type="lights" data-art="lights">
+            <img src="assets/buttons/lights.png" alt=""><span>Lights</span>
+          </button>
         </div>
         <p id="sab-status"></p>
       </div>
@@ -106,6 +141,7 @@
 
     <!-- Results: shown to everyone after voting ends -->
     <div id="results" class="results" hidden>
+      <img id="result-crewmate" class="crewmate" alt="" hidden>
       <h2 id="result-title"></h2>
       <p id="result-role"></p>
       <ul id="result-counts" class="roster"></ul>
@@ -115,6 +151,7 @@
 
   <section id="ended" class="screen center" hidden>
     <h1 id="ended-title"></h1>
+    <p id="ended-reason"></p>
     <p id="ended-you" class="ended-you"></p>
     <p id="ended-imps"></p>
     <p class="muted">Waiting for the host to start the next round.</p>
@@ -126,27 +163,64 @@
   <div class="alert-box">
     <h2 id="alert-title"></h2>
     <p id="alert-text"></p>
+    <p id="alert-where"></p>
+    <p id="alert-timer" class="sabotage-timer"></p>
     <button id="alert-ok" class="btn" type="button">Got it</button>
   </div>
 </div>
 
-<script type="module">
-  import { db, configured, ref, onValue, push, set, update, remove, runTransaction, serverTimestamp, PLAYER_COLORS } from "./firebase.js";
+<!-- A task, opened by scanning its QR code -->
+<div id="task" class="overlay" role="dialog" aria-labelledby="task-title" hidden>
+  <div class="overlay-box">
+    <p id="task-room" class="muted"></p>
+    <h2 id="task-title"></h2>
+    <div id="task-body" class="task-body"></div>
+    <p id="task-msg" class="task-msg" aria-live="polite"></p>
+    <button id="task-close" class="btn ghost" type="button">Leave task</button>
+  </div>
+</div>
 
-  // What each sabotage tells the crew. Edit the text to match where things are in your house.
+<!-- Map of the rooms, with where this player's tasks are -->
+<div id="map" class="overlay" role="dialog" aria-labelledby="map-title" hidden>
+  <div class="overlay-box">
+    <h2 id="map-title">Map</h2>
+    <img class="map-img" src="assets/map.png" alt="Map of the rooms" loading="lazy">
+    <ul id="map-tasks" class="task-list"></ul>
+    <button id="map-close" class="btn" type="button">Close</button>
+  </div>
+</div>
+
+<script type="module">
+  import {
+    db, configured, ref, onValue, push, set, update, remove, runTransaction, serverTimestamp,
+    PLAYER_COLORS, colorOf, TASKS, STATIONS, stationsFor,
+  } from "./firebase.js";
+
+  // What each sabotage tells the crew. The stations and their rooms are added below this text.
   const SABOTAGES = {
     o2: {
       title: "Oxygen sabotaged!",
-      text: "Oxygen is running out. Two crewmates need to get to the O2 stations and fix them.",
+      text: "Oxygen is running out. Scan the QR codes at both O2 stations before time runs out.",
     },
     lights: {
       title: "Lights sabotaged!",
-      text: "The lights are out. Someone needs to get to the electrical panel and fix them.",
+      text: "The lights are out. Scan the QR code at the lights panel to fix them.",
     },
   };
 
+  const DUCK_COUNT = 15; // answer to "Count the ducks" (the goose doesn't count)
+
+  // How long each button animation (assets/buttons/<name>.gif) runs, in ms.
+  const ART_MS = { kill: 2460, report: 790, emergency: 1370, o2: 1120, lights: 1120 };
+
+  const TASK_NAMES = Object.fromEntries(TASKS.map((t) => [t.id, t.name]));
+  const TASK_ORDER = TASKS.map((t) => t.id);
+  const STATION_BY_ID = Object.fromEntries(STATIONS.map((s) => [s.id, s]));
+
   const $ = (id) => document.getElementById(id);
   const SCREENS = ["loading", "setup", "join", "lobby", "busy", "role", "meeting", "ended"];
+  // Screens before a player is in: shown with no stylesheet at all.
+  const PLAIN = new Set(["loading", "setup", "join", "busy"]);
 
   // Remember who this phone is, so a refresh or a sleeping phone rejoins as the same player.
   const saved = (key) => ({
@@ -165,12 +239,21 @@
   let serverOffset = 0;
   const now = () => Date.now() + serverOffset;
   const formatTime = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const roomOf = (place) => game.rooms?.[place] || "";
 
   $("name").value = savedName.get() || "";
 
   function show(name) {
     for (const s of SCREENS) $(s).hidden = s !== name;
-    if (name !== "role") hideRole();
+    if (name !== "role") { hideRole(); closeTask(); closeMap(); }
+    const plain = PLAIN.has(name);
+    $("theme").media = plain ? "not all" : "all";
+    document.title = plain ? "Join" : "Ducks Among Us";
+  }
+
+  // Only changes an image when it's different, so animated GIFs don't restart on every update.
+  function setSrc(img, src) {
+    if (img.getAttribute("src") !== src) img.src = src;
   }
 
   if (!configured) {
@@ -217,54 +300,136 @@
     else if (game.meeting?.id) { renderMeeting(me, players); show("meeting"); }
     else { renderRole(me, players); show("role"); }
 
-    // The camera only runs on the game screen while the page is visible (saves battery).
-    wantScanner(!$("role").hidden && document.visibilityState === "visible" && !cameraBlocked);
+    // The camera only runs on the game screen, with no task or map open, while the page is visible (saves battery).
+    wantScanner(!$("role").hidden && $("task").hidden && $("map").hidden
+      && document.visibilityState === "visible" && !cameraBlocked);
   }
 
   function sortedPlayers(players) {
     return Object.entries(players).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
   }
 
-  function makeDot(color) {
-    const dot = document.createElement("span");
-    dot.className = "dot";
-    dot.style.setProperty("--c", PLAYER_COLORS[(color || 0) % PLAYER_COLORS.length]);
-    return dot;
+  // Small still of a player's crewmate, for lists.
+  function makeAvatar(color) {
+    const img = document.createElement("img");
+    img.className = "avatar";
+    img.src = `assets/colors/${colorOf(color).file}.png`;
+    img.alt = "";
+    return img;
   }
 
   function playerItem(p, isMe) {
     const li = document.createElement("li");
-    li.append(makeDot(p.color), p.name + (isMe ? " (you)" : ""));
+    li.append(makeAvatar(p.color), p.name + (isMe ? " (you)" : ""));
     return li;
   }
 
+  // ---------- Lobby and color picker ----------
   function renderLobby(me, players) {
     const list = sortedPlayers(players);
     $("lobby-name").textContent = me.name;
     $("lobby-count").textContent = list.length === 1 ? "1 player" : `${list.length} players`;
     $("lobby-players").replaceChildren(...list.map(([id, p]) => playerItem(p, id === myId)));
+
+    const mine = colorOf(me.color);
+    setSrc($("lobby-crewmate"), `assets/colors/${mine.file}.gif`);
+    $("lobby-crewmate").alt = `${mine.name} crewmate`;
+
+    const takenBy = new Map(list.filter(([id]) => id !== myId).map(([, p]) => [Number(p.color), p.name]));
+    $("color-picker").replaceChildren(...PLAYER_COLORS.map((c, i) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "color-choice";
+      button.style.setProperty("--c", c.hex);
+      button.setAttribute("aria-pressed", String(Number(me.color) === i));
+      button.disabled = takenBy.has(i);
+      button.setAttribute("aria-label", takenBy.has(i) ? `${c.name}, taken by ${takenBy.get(i)}` : c.name);
+      const img = document.createElement("img");
+      img.src = `assets/colors/${c.file}.png`;
+      img.alt = "";
+      button.append(img);
+      button.addEventListener("click", () => pickColor(i));
+      return button;
+    }));
+  }
+
+  // A transaction so two players can't grab the same color at the same moment.
+  function pickColor(i) {
+    runTransaction(ref(db, "game/players"), (players) => {
+      if (!players?.[myId]) return; // cancel
+      if (Object.entries(players).some(([id, p]) => id !== myId && Number(p.color) === i)) return;
+      players[myId].color = i;
+      return players;
+    });
+  }
+
+  // ---------- Main game screen ----------
+  function crewProgress(players) {
+    let done = 0, total = 0;
+    for (const p of Object.values(players)) {
+      if (p.role !== "crewmate") continue; // imposters' tasks are fake
+      for (const finished of Object.values(p.tasks || {})) {
+        total++;
+        if (finished) done++;
+      }
+    }
+    return total ? done / total : 0;
+  }
+
+  function taskItems(me) {
+    const ids = Object.keys(me.tasks || {}).sort((a, b) => TASK_ORDER.indexOf(a) - TASK_ORDER.indexOf(b));
+    if (!ids.length) {
+      const li = document.createElement("li");
+      li.textContent = "No tasks this round.";
+      return [li];
+    }
+    return ids.map((id) => {
+      const li = document.createElement("li");
+      li.classList.toggle("done", Boolean(me.tasks[id]));
+      const name = document.createElement("span");
+      name.className = "task-name";
+      name.textContent = (me.tasks[id] ? "✓ " : "") + (TASK_NAMES[id] || id);
+      const room = document.createElement("span");
+      room.className = "task-room";
+      room.textContent = roomOf(id) || "room not set";
+      li.append(name, room);
+      return li;
+    });
   }
 
   function renderRole(me, players) {
     const isImp = me.role === "imposter";
     $("role-you").textContent = me.name;
     $("role-title").textContent = isImp ? "Imposter" : "Crewmate";
+    const c = colorOf(me.color);
+    setSrc($("role-crewmate"), `assets/colors/${c.file}.gif`);
+    $("role-crewmate").alt = `${c.name} crewmate`;
     if (isImp) {
       const partners = Object.entries(players)
         .filter(([id, p]) => id !== myId && p.role === "imposter")
         .map(([, p]) => p.name);
-      $("role-note").textContent = partners.length
-        ? `Your partner${partners.length > 1 ? "s" : ""}: ${partners.join(", ")}`
-        : "You’re the only imposter. Blend in.";
+      $("role-note").textContent = (partners.length
+        ? `Your partner${partners.length > 1 ? "s" : ""}: ${partners.join(", ")}.`
+        : "You’re the only imposter. Blend in.")
+        + " Your tasks are fake: doing them won’t fill the task bar, but it helps you blend in.";
     } else {
       $("role-note").textContent = "Finish your tasks and find the imposter.";
     }
     $("imp-actions").hidden = !isImp || Boolean(me.dead);
 
-    // Dead players keep the scanner (ghosts still do tasks) but lose Report and I'm dead.
+    const progress = Math.round(crewProgress(players) * 100);
+    $("taskbar-fill").style.width = `${progress}%`;
+    $("taskbar").setAttribute("aria-valuenow", String(progress));
+    $("task-list").replaceChildren(...taskItems(me));
+    $("map-tasks").replaceChildren(...taskItems(me));
+
+    // Dead players keep the scanner (ghosts still do tasks) but lose Report, Emergency and I'm dead.
     $("dead-banner").hidden = !me.dead;
     $("alive-actions").hidden = Boolean(me.dead);
     if (me.dead) document.body.dataset.dead = ""; else delete document.body.dataset.dead;
+
+    // Load the button animations ahead of time so they play straight away.
+    for (const name of isImp ? Object.keys(ART_MS) : ["report", "emergency"]) artBlob(name);
 
     $("reveal").dataset.role = me.role;
     if (document.body.dataset.reveal) document.body.dataset.reveal = me.role;
@@ -288,8 +453,39 @@
     document.body.dataset.reveal = $("reveal").dataset.role;
   });
 
+  // ---------- Map ----------
+  function closeMap() { $("map").hidden = true; }
+  $("map-open").addEventListener("click", () => { $("map").hidden = false; render(); });
+  $("map-close").addEventListener("click", () => { closeMap(); render(); });
+
+  // ---------- Button animations ----------
+  // Buttons show a still picture; pressing one plays its animation once.
+  // Each play uses a fresh blob URL, which makes the GIF start from its first frame.
+  const artCache = {};
+  function artBlob(name) {
+    return artCache[name] ??= fetch(`assets/buttons/${name}.gif`)
+      .then((r) => (r.ok ? r.blob() : null))
+      .catch(() => null);
+  }
+
+  async function playArt(button) {
+    const name = button.dataset.art;
+    const img = button.querySelector("img");
+    button.classList.add("playing");
+    const blob = await artBlob(name);
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      img.src = url;
+      await new Promise((r) => setTimeout(r, ART_MS[name]));
+      img.src = `assets/buttons/${name}.png`;
+      URL.revokeObjectURL(url);
+    }
+    button.classList.remove("playing");
+  }
+  const isPlaying = (button) => button.classList.contains("playing");
+
   // ---------- QR scanner ----------
-  // QR codes for tasks should contain text like "task:wires". Tasks themselves come later.
+  // Task QR codes contain "task:<id>" (e.g. "task:puzzle"); sabotage fixes contain "fix:<station>".
   let scanner = null;
   let scannerOn = false;
   let scannerWanted = false;
@@ -350,29 +546,246 @@
     handleCode(text.trim());
   }
 
+  const say = (text) => { $("scan-result").textContent = text; };
+
   function handleCode(code) {
-    const task = code.match(/^task:(.+)$/i);
-    $("scan-result").textContent = task
-      ? `Found task “${task[1]}”. Tasks are coming soon.`
-      : "That QR code isn’t part of the game.";
+    const match = code.match(/^(task|fix):(.+)$/i);
+    if (!match) { say("That QR code isn’t part of the game."); return; }
+    const id = match[2].trim().toLowerCase();
+    if (match[1].toLowerCase() === "fix") fixStation(id);
+    else startTask(id);
   }
 
-  // ---------- Report and I'm dead ----------
+  // ---------- Tasks ----------
+  function startTask(id) {
+    const me = game.players?.[myId];
+    if (!me || game.status !== "playing" || game.meeting) return;
+    if (!TASK_UI[id]) { say("That QR code isn’t part of the game."); return; }
+    if (!me.tasks || !(id in me.tasks)) { say(`“${TASK_NAMES[id]}” isn’t one of your tasks.`); return; }
+    if (me.tasks[id]) { say(`You already did “${TASK_NAMES[id]}”.`); return; }
+    openTask(id);
+  }
+
+  let openTaskId = null;
+  let taskCleanup = null;
+
+  function openTask(id) {
+    closeTask();
+    openTaskId = id;
+    $("task-title").textContent = TASK_NAMES[id];
+    $("task-room").textContent = roomOf(id);
+    $("task-msg").textContent = "";
+    $("task").hidden = false;
+    const message = (text) => { $("task-msg").textContent = text; };
+    taskCleanup = TASK_UI[id]($("task-body"), () => completeTask(id), message) || null;
+    render(); // stops the camera while the task is open
+  }
+
+  function closeTask() {
+    if (taskCleanup) taskCleanup();
+    taskCleanup = null;
+    openTaskId = null;
+    $("task-body").replaceChildren();
+    $("task").hidden = true;
+  }
+
+  $("task-close").addEventListener("click", () => {
+    closeTask();
+    say("Task left unfinished. Scan it again to start over.");
+    render();
+  });
+
+  function completeTask(id) {
+    if (openTaskId !== id || !game.players?.[myId] || game.status !== "playing") return;
+    update(ref(db, `game/players/${myId}/tasks`), { [id]: true });
+    $("task-msg").textContent = "Task complete!";
+    if (navigator.vibrate) navigator.vibrate(200);
+    setTimeout(() => {
+      if (openTaskId !== id) return;
+      closeTask();
+      say(`Done: ${TASK_NAMES[id]}.`);
+      render();
+    }, 1500);
+  }
+
+  function shuffledOrder(n) {
+    const order = [...Array(n).keys()];
+    do {
+      for (let i = n - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+    } while (order.every((p, i) => p === i));
+    return order;
+  }
+
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  }
+
+  // A task that's finished by watching a video to the end. There are no controls, so it can't be skipped.
+  function videoTask(src, startText, progressText) {
+    return (body, done, message) => {
+      const video = el("video", { className: "task-video", src, preload: "auto", playsInline: true });
+      video.setAttribute("playsinline", "");
+      const fill = el("div", { className: "taskbar-fill" });
+      const label = el("p", { className: "task-progress" });
+      const start = el("button", { className: "btn", type: "button", textContent: startText });
+
+      start.addEventListener("click", () => {
+        message("");
+        video.play().then(() => { start.hidden = true; })
+          .catch(() => message("The video didn’t start. Tap the button again."));
+      });
+      video.addEventListener("timeupdate", () => {
+        const pct = video.duration ? Math.floor((video.currentTime / video.duration) * 100) : 0;
+        fill.style.width = `${pct}%`;
+        label.textContent = `${progressText} ${pct}%`;
+      });
+      // If the phone sleeps or the video stalls, the player can carry on from where it stopped.
+      video.addEventListener("pause", () => {
+        if (video.ended) return;
+        start.textContent = "Keep going";
+        start.hidden = false;
+      });
+      video.addEventListener("ended", () => {
+        fill.style.width = "100%";
+        label.textContent = `${progressText} 100%`;
+        done();
+      });
+      video.addEventListener("error", () => message("The video couldn’t load. Check your connection, then leave and scan again."));
+
+      body.replaceChildren(video, el("div", { className: "taskbar-track" }, fill), label, start);
+      return () => { video.pause(); video.removeAttribute("src"); video.load(); };
+    };
+  }
+
+  // How each task works on the phone. Each one gets (body element, done(), message(text))
+  // and can return a cleanup function that runs when the task closes.
+  const TASK_UI = {
+    puzzle(body, done) {
+      const order = shuffledOrder(9); // order[spot] = which piece is in that spot
+      let picked = null;
+      let solved = false;
+      const grid = el("div", { className: "puzzle" });
+
+      function draw() {
+        grid.replaceChildren(...order.map((piece, spot) => {
+          const button = el("button", { type: "button", className: "puzzle-piece" },
+            el("img", { src: `assets/tasks/puzzle/${piece + 1}.jpg`, alt: "" }));
+          button.setAttribute("aria-label", `Piece in spot ${spot + 1}`);
+          button.setAttribute("aria-pressed", String(picked === spot));
+          button.addEventListener("click", () => {
+            if (solved) return;
+            if (picked === null) picked = spot;
+            else if (picked === spot) picked = null;
+            else {
+              [order[picked], order[spot]] = [order[spot], order[picked]];
+              picked = null;
+            }
+            solved = order.every((p, i) => p === i);
+            draw();
+            if (solved) done();
+          });
+          return button;
+        }));
+      }
+
+      body.replaceChildren(el("p", { textContent: "Tap two pieces to swap them. Put the duck back together." }), grid);
+      draw();
+    },
+
+    ducks(body, done, message) {
+      const input = el("input", { id: "duck-count", inputMode: "numeric", autocomplete: "off", enterKeyHint: "done" });
+      const form = el("form", { className: "duck-form" },
+        el("label", { htmlFor: "duck-count", textContent: "How many ducks are in the picture?" }),
+        input,
+        el("button", { className: "btn", type: "submit", textContent: "Submit" }));
+      form.noValidate = true;
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (Number(input.value.trim()) === DUCK_COUNT) { input.disabled = true; done(); return; }
+        message("Not quite. Count again.");
+        input.select();
+      });
+      body.replaceChildren(el("img", { className: "task-img", src: "assets/tasks/ducks.jpg", alt: "A crowd of ducks" }), form);
+    },
+
+    download: videoTask("assets/tasks/download.mp4", "Start download", "Downloading…"),
+    dance: videoTask("assets/tasks/dance.mp4", "Play the video", "Dancing…"),
+  };
+
+  // ---------- Fixing sabotages ----------
+  function fixStation(id) {
+    const station = STATION_BY_ID[id];
+    const me = game.players?.[myId];
+    if (!station) { say("That QR code isn’t part of the game."); return; }
+    if (!me || game.status !== "playing" || game.meeting) return;
+    if (me.dead) { say("Ghosts can’t fix sabotages."); return; }
+
+    const sab = game.sabotage;
+    if (!sab || sab.type !== station.sabotage) { say(`Nothing to fix at the ${station.name} right now.`); return; }
+    if (sab.fixed?.[id]) { say(`The ${station.name} is already fixed.`); return; }
+
+    // Only lands in the same sabotage that's still going. The host clears it once every station is fixed.
+    runTransaction(ref(db, "game/sabotage"), (current) => {
+      if (!current || current.id !== sab.id) return; // cancel
+      current.fixed = current.fixed || {};
+      current.fixed[id] = myId;
+      return current;
+    });
+    const left = stationsFor(sab.type).filter((s) => s.id !== id && !sab.fixed?.[s.id]);
+    say(left.length
+      ? `${station.name} fixed! Still needed: ${left.map((s) => s.name).join(", ")}.`
+      : `${station.name} fixed!`);
+    if (navigator.vibrate) navigator.vibrate(200);
+  }
+
+  // ---------- Report, emergency and I'm dead ----------
   // A meeting only needs id, kind, by and startedAt. The host page fills in the voting timer,
   // so an ESP32 emergency button can call a meeting the same way.
-  $("report").addEventListener("click", () => {
-    const me = game.players?.[myId];
-    if (!me || me.dead || game.meeting) return;
-    if (!confirm("Report a body? This calls a meeting for everyone.")) return;
-    update(ref(db, "game"), {
+  function callMeeting(kind) {
+    const changes = {
       meeting: {
         id: push(ref(db, "game/meeting")).key,
-        kind: "report",
+        kind,
         by: myId,
         startedAt: serverTimestamp(),
       },
       sabotage: null, // calling a meeting ends any active sabotage
-    });
+    };
+    if (kind === "emergency") changes[`players/${myId}/emergencyUsed`] = true;
+    update(ref(db, "game"), changes);
+  }
+
+  const canReport = () => {
+    const me = game.players?.[myId];
+    return Boolean(me && !me.dead && !game.meeting && game.status === "playing");
+  };
+
+  // Why this player can't call an emergency meeting right now, or "" if they can.
+  function emergencyBlock() {
+    const me = game.players?.[myId];
+    if (!me || me.dead || game.meeting || game.status !== "playing") return "Emergency";
+    if (me.emergencyUsed) return "Emergency used";
+    if (game.sabotage) return "Fix the sabotage first";
+    return "";
+  }
+
+  $("report").addEventListener("click", async () => {
+    if (!canReport() || isPlaying($("report"))) return;
+    await playArt($("report"));
+    if (!canReport() || !confirm("Report a body? This calls a meeting for everyone.")) return;
+    callMeeting("report");
+  });
+
+  $("emergency").addEventListener("click", async () => {
+    if (emergencyBlock() || isPlaying($("emergency"))) return;
+    await playArt($("emergency"));
+    if (emergencyBlock() || !confirm("Call an emergency meeting? You only get one per game.")) return;
+    callMeeting("emergency");
   });
 
   $("dead").addEventListener("click", () => {
@@ -438,7 +851,7 @@
       button.type = "button";
       button.className = o.id === "skip" ? "vote-option skip" : "vote-option";
       button.setAttribute("aria-pressed", String(selectedVote === o.id));
-      if (o.color !== undefined) button.append(makeDot(o.color));
+      if (o.color !== undefined) button.append(makeAvatar(o.color));
 
       const name = document.createElement("span");
       name.className = "name";
@@ -484,6 +897,10 @@
       ? `${ejectedName} ${r.ejected === myId ? "were" : "was"} ejected.`
       : r.reason === "tie" ? "It’s a tie. No one was ejected." : "No one was ejected.";
 
+    const ejected = r.ejected ? players[r.ejected] : null;
+    $("result-crewmate").hidden = !ejected;
+    if (ejected) setSrc($("result-crewmate"), `assets/colors/${colorOf(ejected.color).file}.gif`);
+
     $("result-role").textContent = r.ejected && game.confirmEjects !== false
       ? `${r.ejectedName} was ${r.ejectedRole === "imposter" ? "an Imposter" : "not an Imposter"}.`
       : "";
@@ -491,7 +908,7 @@
     const rows = Object.entries(r.counts || {}).sort((a, b) => b[1] - a[1]).map(([id, n]) => {
       const li = document.createElement("li");
       const p = players[id];
-      li.append(makeDot(p?.color), `${p?.name || "Someone"}: ${n} vote${n === 1 ? "" : "s"}`);
+      li.append(makeAvatar(p?.color), `${p?.name || "Someone"}: ${n} vote${n === 1 ? "" : "s"}`);
       return li;
     });
     if (r.skips) {
@@ -511,10 +928,18 @@
   }
 
   // ---------- End of game ----------
+  const WIN_REASONS = {
+    tasks: "The crew finished every task.",
+    "imposters-gone": "Every imposter is gone.",
+    outnumbered: "The imposters outnumbered the crew.",
+    o2: "The oxygen ran out.",
+  };
+
   function renderEnded(me, players) {
     const crewWon = game.winner === "crewmates";
     document.body.dataset.winner = game.winner;
     $("ended-title").textContent = crewWon ? "Crewmates win!" : "Imposters win!";
+    $("ended-reason").textContent = WIN_REASONS[game.winReason] || "";
     const iWon = (me.role === "imposter") !== crewWon;
     $("ended-you").textContent = iWon ? "You won!" : "You lost.";
     const imps = Object.values(players).filter((p) => p.role === "imposter").map((p) => p.name);
@@ -538,20 +963,29 @@
       return;
     }
 
+    // Where to go, and which stations are already done.
+    const where = stationsFor(sab.type).map((s) => {
+      const room = roomOf(s.id);
+      return `${s.name}${room ? ` (${room})` : ""}${sab.fixed?.[s.id] ? ": fixed ✓" : ""}`;
+    }).join(" · ");
+
     // body gets data-sabotage="o2" or "lights" while a sabotage is active.
     document.body.dataset.sabotage = sab.type;
     $("banner-title").textContent = info.title;
     $("banner-text").textContent = info.text;
+    $("banner-where").textContent = where;
     $("sabotage-banner").hidden = false;
 
     $("alert-title").textContent = info.title;
     $("alert-text").textContent = info.text;
+    $("alert-where").textContent = where;
     $("alert").hidden = dismissedSabotage === sab.id;
 
     if (alertedSabotage !== sab.id) {
       alertedSabotage = sab.id;
       if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 300]); // Android only
     }
+    tickSabotage();
   }
 
   $("alert-ok").addEventListener("click", () => {
@@ -559,13 +993,30 @@
     $("alert").hidden = true;
   });
 
-  // ---------- Imposter controls ----------
+  // O2 has a deadline (the host sets endsAt). If it runs out, the imposters win.
+  function tickSabotage() {
+    const sab = game.sabotage;
+    const text = sab?.endsAt
+      ? `${formatTime(Math.max(0, Math.ceil((sab.endsAt - now()) / 1000)))} left`
+      : "";
+    $("banner-timer").textContent = text;
+    $("alert-timer").textContent = text;
+  }
+
+  // ---------- Timers and imposter controls ----------
   // Runs a few times a second to keep the countdowns current.
   function tick() {
     if (game.meeting) tickMeeting();
+    if (game.sabotage) tickSabotage();
 
     const me = myId ? game.players?.[myId] : null;
-    if (!me || me.role !== "imposter" || me.dead || game.status !== "playing") return;
+    if (!me || game.status !== "playing") return;
+
+    const block = emergencyBlock();
+    $("emergency").disabled = Boolean(block);
+    $("emergency-label").textContent = block || "Emergency";
+
+    if (me.role !== "imposter" || me.dead) return;
     const t = now();
 
     const killLeft = Math.ceil(((me.killReadyAt || 0) - t) / 1000);
@@ -580,16 +1031,22 @@
       : sabLeft > 0 ? `Sabotage ready in ${formatTime(sabLeft)}` : "Sabotage ready";
   }
 
+  // The kill itself happens in person; this only starts the cooldown.
   $("kill").addEventListener("click", () => {
     const me = game.players?.[myId];
     if (!me || me.dead || game.meeting || (me.killReadyAt || 0) > now()) return;
     const cooldown = (game.killCooldown ?? 30) * 1000;
     update(ref(db, `game/players/${myId}`), { killReadyAt: now() + cooldown });
+    playArt($("kill"));
   });
 
+  const canSabotage = () => !game.sabotage && !game.meeting && (game.sabotageReadyAt || 0) <= now();
+
   for (const button of document.querySelectorAll(".sab")) {
-    button.addEventListener("click", () => {
-      if (game.sabotage || game.meeting || (game.sabotageReadyAt || 0) > now()) return;
+    button.addEventListener("click", async () => {
+      if (!canSabotage() || document.querySelector(".sab.playing")) return;
+      await playArt(button);
+      if (!canSabotage()) return;
       set(ref(db, "game/sabotage"), {
         id: push(ref(db, "game/sabotage")).key, // a unique id; doesn't write anything by itself
         type: button.dataset.type,
@@ -613,7 +1070,8 @@
     }
     err.textContent = "";
 
-    const used = new Set(Object.values(players).map((p) => p.color));
+    // Start with the first free color; the player can change it in the lobby.
+    const used = new Set(Object.values(players).map((p) => Number(p.color)));
     let color = PLAYER_COLORS.findIndex((_, i) => !used.has(i));
     if (color < 0) color = Object.keys(players).length % PLAYER_COLORS.length;
 

@@ -25,13 +25,44 @@ export const configured =
 
 export const db = configured ? getDatabase(initializeApp(firebaseConfig)) : null;
 
-// Each player gets the first free color when they join.
+// Players get the first free color when they join and can change it in the lobby.
+// file is the art in assets/colors/ (<file>.gif animated, <file>.png small still). Order matters:
+// players store an index into this list.
 export const PLAYER_COLORS = [
-  "#e5484d", "#3e7bfa", "#30a46c", "#f76b15", "#ffe629", "#8e4ec6",
-  "#ff8fd1", "#4fd1e8", "#f4f4f4", "#7a5a43", "#a1e86d", "#2b3346",
+  { name: "Red", hex: "#c0181c", file: "red" },
+  { name: "Blue", hex: "#2a1af0", file: "blue" },
+  { name: "Green", hex: "#12a010", file: "green" },
+  { name: "Pink", hex: "#f020e0", file: "pink" },
+  { name: "Orange", hex: "#f86c10", file: "orange" },
+  { name: "Yellow", hex: "#f8d81c", file: "yellow" },
+  { name: "Black", hex: "#3a3a3a", file: "black" },
+  { name: "White", hex: "#dcdcdc", file: "white" },
+  { name: "Purple", hex: "#a018f0", file: "purple" },
+  { name: "Brown", hex: "#5c341c", file: "brown" },
+  { name: "Lime", hex: "#50f010", file: "lime" },
+  { name: "Grey", hex: "#7c7c7c", file: "grey" },
+];
+export const colorOf = (i) => PLAYER_COLORS[(Number(i) || 0) % PLAYER_COLORS.length];
+
+// Tasks. A task's QR code contains "task:<id>", e.g. "task:puzzle".
+// The phone code for each one lives in index.html (TASK_UI).
+export const TASKS = [
+  { id: "puzzle", name: "Fix the duck puzzle" },
+  { id: "ducks", name: "Count the ducks" },
+  { id: "download", name: "Download data" },
+  { id: "dance", name: "Watch the duck dance" },
 ];
 
-// Shared game state lives at /game in the database:
-// game/status      "lobby" | "playing"
-// game/imposters   number chosen on the host screen
-// game/players/ID  { name, color, joinedAt, role? }   role is "crewmate" | "imposter"
+// Sabotage fix stations. A station's QR code contains "fix:<id>", e.g. "fix:o2-a".
+// A sabotage is fixed once every one of its stations has been scanned.
+export const STATIONS = [
+  { id: "lights", name: "Lights panel", sabotage: "lights" },
+  { id: "o2-a", name: "O2 station A", sabotage: "o2" },
+  { id: "o2-b", name: "O2 station B", sabotage: "o2" },
+];
+export const stationsFor = (type) => STATIONS.filter((s) => s.sabotage === type);
+
+// Rooms on the map (assets/map.png). The host picks which room each task and station is in.
+export const ROOMS = ["001", "113", "118", "222", "223", "225", "226", "3rd Floor Vent"];
+
+// Shared game state lives at /game in the database. See CLAUDE.md for the full data model.

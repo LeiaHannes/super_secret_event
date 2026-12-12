@@ -26,8 +26,17 @@
 
     <!-- Shown while a sabotage is active -->
     <div id="sab-panel" class="setting sabotage-live" hidden>
-      <span id="sab-label"></span>
+      <div>
+        <p id="sab-label"></p>
+        <p id="sab-detail"></p>
+      </div>
       <button id="sab-clear" class="btn" type="button">Mark fixed</button>
+    </div>
+
+    <!-- Crew task progress (everyone can see this on their phones too) -->
+    <div id="task-panel" class="setting" hidden>
+      <span>Crew tasks</span>
+      <span id="task-progress"></span>
     </div>
 
     <div class="setting">
@@ -40,6 +49,15 @@
     </div>
 
     <div class="setting">
+      <span>Tasks per player</span>
+      <div class="stepper">
+        <button id="task-minus" type="button" aria-label="Fewer tasks">−</button>
+        <output id="task-count">3</output>
+        <button id="task-plus" type="button" aria-label="More tasks">+</button>
+      </div>
+    </div>
+
+    <div class="setting">
       <label for="kill-cd">Kill cooldown (seconds)</label>
       <input id="kill-cd" type="number" min="0" max="600" step="5" inputmode="numeric">
     </div>
@@ -47,6 +65,11 @@
     <div class="setting">
       <label for="sab-cd">Sabotage cooldown (seconds)</label>
       <input id="sab-cd" type="number" min="0" max="600" step="5" inputmode="numeric">
+    </div>
+
+    <div class="setting">
+      <label for="o2-time">O2 time to fix (seconds)</label>
+      <input id="o2-time" type="number" min="15" max="600" step="5" inputmode="numeric">
     </div>
 
     <div class="setting">
@@ -70,16 +93,25 @@
     <h2 id="count"></h2>
     <ul id="roster" class="roster"></ul>
     <p id="empty" class="muted">No one has joined yet. Share the link to get started.</p>
+
+    <!-- Where each task and sabotage fix station is. Phones show these rooms. -->
+    <h2 class="rooms-title">Rooms</h2>
+    <div id="rooms" class="rooms"></div>
+    <a class="link" href="qr.html" target="_blank">Print QR codes</a>
   </section>
 </main>
 
 <script type="module">
-  import { db, configured, ref, onValue, set, update, remove, PLAYER_COLORS } from "./firebase.js";
+  import {
+    db, configured, ref, onValue, set, update, remove, colorOf, TASKS, STATIONS, stationsFor, ROOMS,
+  } from "./firebase.js";
 
   const MIN_PLAYERS = 3; // lower this temporarily if you want to test with fewer devices
   const DEFAULT_KILL_COOLDOWN = 30;     // seconds
   const DEFAULT_SABOTAGE_COOLDOWN = 60; // seconds
   const DEFAULT_VOTING_TIME = 120;      // seconds
+  const DEFAULT_O2_TIME = 60;           // seconds to fix O2 before the imposters win
+  const DEFAULT_TASKS = 3;              // tasks per player
   const SABOTAGE_NAMES = { o2: "O2", lights: "Lights" };
 
   const $ = (id) => document.getElementById(id);
@@ -95,6 +127,8 @@
   const killCooldown = () => game.killCooldown ?? DEFAULT_KILL_COOLDOWN;
   const sabotageCooldown = () => game.sabotageCooldown ?? DEFAULT_SABOTAGE_COOLDOWN;
   const votingTime = () => game.votingTime ?? DEFAULT_VOTING_TIME;
+  const o2Time = () => game.o2Time ?? DEFAULT_O2_TIME;
+  const tasksPerPlayer = () => Math.min(Math.max(game.tasksPerPlayer ?? DEFAULT_TASKS, 1), TASKS.length);
 
   function notice(text) {
     $("notice").textContent = text;
@@ -116,6 +150,8 @@
           killCooldown: killCooldown(),
           sabotageCooldown: sabotageCooldown(),
           votingTime: votingTime(),
+          o2Time: o2Time(),
+          tasksPerPlayer: tasksPerPlayer(),
           confirmEjects: true,
         });
         return;
@@ -127,9 +163,10 @@
       notice("The database refused the connection. Make sure its rules allow reading and writing.");
     });
 
-    // Checks the voting timer and refreshes the countdown twice a second.
+    // Checks the voting and O2 timers and refreshes the countdowns twice a second.
     setInterval(() => {
       if (game.meeting) { referee(); updateMeetingInfo(); }
+      else if (game.sabotage) { referee(); updateSabotageInfo(); }
     }, 500);
   }
 
@@ -156,10 +193,12 @@
 
     if (m) {
       // A new meeting (from a phone or the ESP32 button): start the voting timer.
+      // A meeting also ends any sabotage (the ESP32 can't clear it itself).
       if (!m.phase) {
         update(ref(db, "game"), {
           "meeting/phase": "voting",
           "meeting/votingEndsAt": now() + votingTime() * 1000,
+          sabotage: null,
         });
         return;
       }
@@ -172,7 +211,49 @@
       return;
     }
 
+    if (game.sabotage && refereeSabotage()) return;
     checkWin();
+  }
+
+  // Starts the O2 deadline, clears a sabotage once every station is fixed,
+  // and ends the game if O2 runs out. Returns true if it changed something.
+  function refereeSabotage() {
+    const sab = game.sabotage;
+    if (!sab.id) { set(ref(db, "game/sabotage"), null); return true; } // leftover scrap
+
+    const stations = stationsFor(sab.type);
+    if (stations.length && stations.every((s) => sab.fixed?.[s.id])) {
+      update(ref(db, "game"), { sabotage: null, sabotageReadyAt: now() + sabotageCooldown() * 1000 });
+      return true;
+    }
+    if (sab.type === "o2") {
+      if (!sab.endsAt) {
+        set(ref(db, "game/sabotage/endsAt"), now() + o2Time() * 1000);
+        return true;
+      }
+      if (now() >= sab.endsAt) {
+        endGame("imposters", "o2");
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function endGame(winner, reason) {
+    update(ref(db, "game"), { status: "ended", winner, winReason: reason, sabotage: null });
+  }
+
+  // Crew task progress. Only crewmates' tasks count (dead ones too); imposters' tasks are fake.
+  function taskProgress() {
+    let done = 0, total = 0;
+    for (const p of Object.values(game.players || {})) {
+      if (p.role !== "crewmate") continue;
+      for (const finished of Object.values(p.tasks || {})) {
+        total++;
+        if (finished) done++;
+      }
+    }
+    return { done, total };
   }
 
   let countedMeeting = null;
@@ -224,19 +305,19 @@
     update(ref(db, "game"), changes);
   }
 
-  // Crew wins when every imposter is dead or ejected.
-  // Imposters win when they equal or outnumber the living crewmates.
+  // Crew wins when every imposter is dead or ejected, or every crewmate task is done.
+  // Imposters win when they equal or outnumber the living crewmates (or O2 runs out, above).
   function checkWin() {
     const inRound = Object.values(game.players || {}).filter((p) => p.role);
     if (!inRound.length) return;
     const alive = inRound.filter((p) => !p.dead);
     const imps = alive.filter((p) => p.role === "imposter").length;
     const crew = alive.length - imps;
+    const tasks = taskProgress();
 
-    let winner = null;
-    if (imps === 0) winner = "crewmates";
-    else if (imps >= crew) winner = "imposters";
-    if (winner) update(ref(db, "game"), { status: "ended", winner, sabotage: null });
+    if (imps === 0) endGame("crewmates", "imposters-gone");
+    else if (tasks.total > 0 && tasks.done === tasks.total) endGame("crewmates", "tasks");
+    else if (imps >= crew) endGame("imposters", "outnumbered");
   }
 
   // ---------- Screen ----------
@@ -267,6 +348,49 @@
     $("meeting-info").textContent = `${voted} of ${alive.length} voted, ${formatTime(left)} left`;
   }
 
+  function updateSabotageInfo() {
+    const sab = game.sabotage;
+    if (!sab || game.status !== "playing") return;
+    const fixed = stationsFor(sab.type)
+      .map((s) => `${s.name}${game.rooms?.[s.id] ? ` (${game.rooms[s.id]})` : ""}: ${sab.fixed?.[s.id] ? "fixed" : "not fixed"}`)
+      .join(", ");
+    const left = sab.endsAt ? `. ${formatTime(Math.max(0, Math.ceil((sab.endsAt - now()) / 1000)))} left` : "";
+    $("sab-detail").textContent = fixed + left;
+  }
+
+  // One dropdown per task and fix station, to say which room its QR code is in.
+  function renderRooms() {
+    const places = [
+      ...TASKS.map((t) => ({ id: t.id, name: `Task: ${t.name}` })),
+      ...STATIONS.map((s) => ({ id: s.id, name: `Fix: ${s.name}` })),
+    ];
+    const rooms = game.rooms || {};
+    if (!$("rooms").children.length) {
+      $("rooms").replaceChildren(...places.map((place) => {
+        const row = document.createElement("div");
+        row.className = "setting";
+        const label = document.createElement("label");
+        label.htmlFor = `room-${place.id}`;
+        label.textContent = place.name;
+        const select = document.createElement("select");
+        select.id = `room-${place.id}`;
+        select.dataset.place = place.id;
+        for (const room of ["", ...ROOMS]) {
+          const option = document.createElement("option");
+          option.value = room;
+          option.textContent = room || "Not set";
+          select.append(option);
+        }
+        select.addEventListener("change", () => set(ref(db, `game/rooms/${place.id}`), select.value || null));
+        row.append(label, select);
+        return row;
+      }));
+    }
+    for (const select of $("rooms").querySelectorAll("select")) {
+      if (document.activeElement !== select) select.value = rooms[select.dataset.place] || "";
+    }
+  }
+
   function render() {
     const players = sortedPlayers();
     const n = players.length;
@@ -287,6 +411,12 @@
     syncInput("kill-cd", killCooldown());
     syncInput("sab-cd", sabotageCooldown());
     syncInput("vote-time", votingTime());
+    syncInput("o2-time", o2Time());
+    const perPlayer = tasksPerPlayer();
+    $("task-count").textContent = perPlayer;
+    $("task-minus").disabled = playing || ended || perPlayer <= 1;
+    $("task-plus").disabled = playing || ended || perPlayer >= TASKS.length;
+    renderRooms();
     $("confirm-ejects").checked = game.confirmEjects !== false;
 
     const meeting = playing ? game.meeting : null;
@@ -305,7 +435,14 @@
 
     const sab = playing ? game.sabotage : null;
     $("sab-panel").hidden = !sab;
-    if (sab) $("sab-label").textContent = `${SABOTAGE_NAMES[sab.type] || sab.type} sabotage in progress`;
+    if (sab) {
+      $("sab-label").textContent = `${SABOTAGE_NAMES[sab.type] || sab.type} sabotage in progress`;
+      updateSabotageInfo();
+    }
+
+    const tasks = taskProgress();
+    $("task-panel").hidden = !(playing || ended) || !tasks.total;
+    $("task-progress").textContent = `${tasks.done} of ${tasks.total} (${Math.round((tasks.done / (tasks.total || 1)) * 100)}%)`;
 
     $("start").hidden = playing || ended;
     $("start").disabled = n < MIN_PLAYERS;
@@ -335,9 +472,10 @@
     $("roster").replaceChildren(...players.map(([id, p]) => {
       const li = document.createElement("li");
 
-      const dot = document.createElement("span");
-      dot.className = "dot";
-      dot.style.setProperty("--c", PLAYER_COLORS[(p.color || 0) % PLAYER_COLORS.length]);
+      const dot = document.createElement("img");
+      dot.className = "avatar";
+      dot.src = `assets/colors/${colorOf(p.color).file}.png`;
+      dot.alt = colorOf(p.color).name;
 
       const name = document.createElement("span");
       name.className = "name";
@@ -383,6 +521,12 @@
   $("imp-minus").addEventListener("click", () => changeImposters(-1));
   $("imp-plus").addEventListener("click", () => changeImposters(1));
 
+  function changeTasks(delta) {
+    set(ref(db, "game/tasksPerPlayer"), Math.min(Math.max(tasksPerPlayer() + delta, 1), TASKS.length));
+  }
+  $("task-minus").addEventListener("click", () => changeTasks(-1));
+  $("task-plus").addEventListener("click", () => changeTasks(1));
+
   // Number boxes save when the host leaves the box or presses Enter.
   function bindSeconds(inputId, key, min) {
     $(inputId).addEventListener("change", () => {
@@ -394,6 +538,7 @@
   bindSeconds("kill-cd", "killCooldown", 0);
   bindSeconds("sab-cd", "sabotageCooldown", 0);
   bindSeconds("vote-time", "votingTime", 15);
+  bindSeconds("o2-time", "o2Time", 15);
 
   $("confirm-ejects").addEventListener("change", () => {
     set(ref(db, "game/confirmEjects"), $("confirm-ejects").checked);
@@ -406,28 +551,36 @@
     changes.sabotageReadyAt = null;
     changes.meeting = null;
     changes.winner = null;
+    changes.winReason = null;
     for (const id of Object.keys(game.players || {})) {
       changes[`players/${id}/role`] = null;
       changes[`players/${id}/killReadyAt`] = null;
       changes[`players/${id}/dead`] = null;
       changes[`players/${id}/diedAt`] = null;
       changes[`players/${id}/ejected`] = null;
+      changes[`players/${id}/tasks`] = null;
+      changes[`players/${id}/emergencyUsed`] = null;
     }
     return changes;
   }
 
-  // The host picks roles once and writes them all in a single update,
+  function shuffle(list) {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    return list;
+  }
+
+  // The host picks roles and tasks once and writes them all in a single update,
   // so every phone sees the same result at the same moment.
+  // Everyone gets a random set of tasks (imposters too, so they can fake them).
   // Imposters start on a full kill cooldown, and the first sabotage unlocks after the sabotage cooldown.
   $("start").addEventListener("click", () => {
-    const ids = Object.keys(game.players || {});
+    const ids = shuffle(Object.keys(game.players || {}));
     const k = Math.min(game.imposters || 1, maxImposters(ids.length));
+    const perPlayer = tasksPerPlayer();
     const t = now();
-
-    for (let i = ids.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [ids[i], ids[j]] = [ids[j], ids[i]];
-    }
 
     const changes = roundReset({ status: "playing" });
     changes.sabotageReadyAt = t + sabotageCooldown() * 1000;
@@ -435,6 +588,8 @@
       const isImp = i < k;
       changes[`players/${id}/role`] = isImp ? "imposter" : "crewmate";
       changes[`players/${id}/killReadyAt`] = isImp ? t + killCooldown() * 1000 : null;
+      const tasks = shuffle(TASKS.map((task) => task.id)).slice(0, perPlayer);
+      changes[`players/${id}/tasks`] = Object.fromEntries(tasks.map((task) => [task, false]));
     });
 
     showRoles = false;
@@ -480,7 +635,7 @@
   $("clear").addEventListener("click", () => {
     if (!confirm("Remove every player and reopen the lobby?")) return;
     update(ref(db, "game"), {
-      players: null, status: "lobby", sabotage: null, sabotageReadyAt: null, meeting: null, winner: null,
+      players: null, status: "lobby", sabotage: null, sabotageReadyAt: null, meeting: null, winner: null, winReason: null,
     });
   });
 </script>
