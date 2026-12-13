@@ -32,7 +32,7 @@ body {
 @media (prefers-reduced-motion: reduce) { body { transition: none; } }
 
 /* Starry background picture. A fixed layer, because background-attachment: fixed doesn't work on iPhones.
-   It's hidden while the screen floods with a role or winner color. */
+   It's hidden while the end screen floods with the winner's color. */
 body::before {
   content: "";
   position: fixed;
@@ -40,7 +40,7 @@ body::before {
   z-index: -1;
   background: url("assets/background.jpg") center / cover no-repeat;
 }
-body[data-reveal]::before, body[data-winner]::before { display: none; }
+body[data-winner]::before { display: none; }
 
 h1, h2, p { margin: 0; }
 .muted { color: var(--muted); }
@@ -136,16 +136,8 @@ button:focus-visible { outline: 3px solid var(--signal); outline-offset: 3px; }
 #role-title { font-size: clamp(3.25rem, 17vw, 5.5rem); font-weight: 800; line-height: .95; }
 #role-note { font-size: 1.2rem; }
 
-/* While the role is showing, the whole screen floods with the role color */
-body[data-reveal="crewmate"] { background-color: var(--crew); background-image: none; color: #062a33; }
-body[data-reveal="imposter"] { background-color: var(--imp); background-image: none; color: #2b0306; }
-body[data-reveal] #role-warning { color: inherit; opacity: .75; }
-body[data-reveal] #reveal {
-  background: transparent;
-  color: inherit;
-  border: 2px solid currentColor;
-  box-shadow: none;
-}
+/* The role shows on the normal space background (no color flood). body[data-reveal] is still set
+   to "crewmate" or "imposter" while it's showing, if you want to style it. */
 
 /* ---------- Host layout (host.html) ---------- */
 /* The host page is the one with a .controls section */
