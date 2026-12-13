@@ -14,20 +14,31 @@
   .code svg { width: 100%; height: auto; }
   .code h2 { margin: .25rem 0; font-size: 1.25rem; }
   .code p { margin: 0; color: #555; }
+  .code .kind { font-weight: bold; text-transform: uppercase; letter-spacing: .05em; color: #000; }
+  .code .text { font-family: monospace; font-size: .85rem; margin-top: .25rem; }
   @media print { .no-print { display: none; } body { margin: 0; } }
 </style>
 </head>
 <body>
 <p class="no-print">Print this page and stick each code up in its room. Rooms come from the host page.
+  The codes never change, so you only need to print them once (reprint only to update the room labels).
   <button type="button" onclick="print()">Print</button></p>
 <div id="codes" class="codes"></div>
 
 <script type="module">
-  import { db, configured, ref, onValue, TASKS, STATIONS } from "./firebase.js";
+  import { db, configured, ref, onValue, TASKS, TASK_SPOTS, STATIONS } from "./firebase.js?v=3";
 
+  const TASK_NAMES = Object.fromEntries(TASKS.map((t) => [t.id, t.name]));
+  const SABOTAGE_NAMES = { o2: "O2", lights: "Lights" };
   const codes = [
-    ...TASKS.map((t) => ({ text: `task:${t.id}`, title: t.name, place: t.id })),
-    ...STATIONS.map((s) => ({ text: `fix:${s.id}`, title: s.name, place: s.id })),
+    ...TASK_SPOTS.map((t) => ({
+      text: `task:${t.id}`, title: t.name, place: t.id,
+      kind: t.step ? `Task: ${TASK_NAMES[t.task]}, part ${t.step} of 2` : "Task",
+    })),
+    ...STATIONS.map((s) => ({
+      text: `fix:${s.id}`, title: s.name, place: s.id,
+      kind: `Sabotage fix: ${SABOTAGE_NAMES[s.sabotage] || s.sabotage}`,
+    })),
   ];
 
   function draw(rooms = {}) {
@@ -38,11 +49,17 @@
       const card = document.createElement("div");
       card.className = "code";
       card.innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+      const kind = document.createElement("p");
+      kind.className = "kind";
+      kind.textContent = c.kind;
       const title = document.createElement("h2");
       title.textContent = c.title;
       const where = document.createElement("p");
       where.textContent = rooms[c.place] ? `Room: ${rooms[c.place]}` : "Room not set";
-      card.append(title, where);
+      const text = document.createElement("p");
+      text.className = "text";
+      text.textContent = c.text; // what the code contains
+      card.append(kind, title, where, text);
       return card;
     }));
   }

@@ -6,7 +6,7 @@
 <title>Join</title>
 <!-- The stylesheet stays switched off (media="not all") until this phone has joined,
      so the join page is deliberately plain. show() switches it on. -->
-<link id="theme" rel="stylesheet" href="style.css" media="not all">
+<link id="theme" rel="stylesheet" href="style.css?v=2" media="not all">
 <!-- QR code scanner library (adds a global called Html5Qrcode) -->
 <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 </head>
@@ -190,11 +190,22 @@
   </div>
 </div>
 
+<!-- If the game script never starts (for example, a stale cached file after an update), say so instead of
+     sitting on "Connecting…" forever. The module sets window.gameStarted as soon as it runs. -->
+<script>
+  setTimeout(() => {
+    if (!window.gameStarted) {
+      document.getElementById("loading-note").textContent = "The page didn’t load properly. Refresh it, and if that doesn’t help, wait a few minutes and try again.";
+    }
+  }, 10000);
+</script>
+
 <script type="module">
   import {
     db, configured, ref, onValue, push, set, update, remove, runTransaction, serverTimestamp,
-    PLAYER_COLORS, colorOf, TASKS, STATIONS, stationsFor,
-  } from "./firebase.js";
+    PLAYER_COLORS, colorOf, TASKS, TASK_SPOTS, isDone, STATIONS, stationsFor,
+  } from "./firebase.js?v=3";
+  window.gameStarted = true;
 
   // What each sabotage tells the crew. The stations and their rooms are added below this text.
   const SABOTAGES = {
@@ -215,6 +226,8 @@
 
   const TASK_NAMES = Object.fromEntries(TASKS.map((t) => [t.id, t.name]));
   const TASK_ORDER = TASKS.map((t) => t.id);
+  const TASK_BY_ID = Object.fromEntries(TASKS.map((t) => [t.id, t]));
+  const SPOT_BY_ID = Object.fromEntries(TASK_SPOTS.map((s) => [s.id, s]));
   const STATION_BY_ID = Object.fromEntries(STATIONS.map((s) => [s.id, s]));
 
   const $ = (id) => document.getElementById(id);
@@ -368,9 +381,9 @@
     let done = 0, total = 0;
     for (const p of Object.values(players)) {
       if (p.role !== "crewmate") continue; // imposters' tasks are fake
-      for (const finished of Object.values(p.tasks || {})) {
+      for (const value of Object.values(p.tasks || {})) {
         total++;
-        if (finished) done++;
+        if (isDone(value)) done++; // "halfway" doesn't count yet
       }
     }
     return total ? done / total : 0;
@@ -384,14 +397,21 @@
       return [li];
     }
     return ids.map((id) => {
+      const done = isDone(me.tasks[id]);
+      const finish = TASK_BY_ID[id]?.finish;
+      const halfway = !done && finish && me.tasks[id] === "halfway";
       const li = document.createElement("li");
-      li.classList.toggle("done", Boolean(me.tasks[id]));
+      li.classList.toggle("done", done);
+      li.classList.toggle("halfway", Boolean(halfway));
       const name = document.createElement("span");
       name.className = "task-name";
-      name.textContent = (me.tasks[id] ? "✓ " : "") + (TASK_NAMES[id] || id);
+      name.textContent = done ? `✓ ${TASK_NAMES[id] || id}`
+        : halfway ? `${TASK_NAMES[id]}: now ${finish.name.toLowerCase()}`
+        : (TASK_NAMES[id] || id);
+      // A halfway task points to where it gets finished.
       const room = document.createElement("span");
       room.className = "task-room";
-      room.textContent = roomOf(id) || "room not set";
+      room.textContent = roomOf(halfway ? finish.id : id) || "room not set";
       li.append(name, room);
       return li;
     });
@@ -557,12 +577,29 @@
   }
 
   // ---------- Tasks ----------
-  function startTask(id) {
+  // `spotId` is what the QR code says: a task id, or the second spot of a two-part task (e.g. "upload").
+  function startTask(spotId) {
     const me = game.players?.[myId];
     if (!me || game.status !== "playing" || game.meeting) return;
-    if (!TASK_UI[id]) { say("That QR code isn’t part of the game."); return; }
-    if (!me.tasks || !(id in me.tasks)) { say(`“${TASK_NAMES[id]}” isn’t one of your tasks.`); return; }
-    if (me.tasks[id]) { say(`You already did “${TASK_NAMES[id]}”.`); return; }
+    const spot = SPOT_BY_ID[spotId];
+    if (!spot || !TASK_UI[spot.task]) { say("That QR code isn’t part of the game."); return; }
+    const id = spot.task;
+    const finish = TASK_BY_ID[id].finish;
+    const value = me.tasks?.[id];
+    if (!me.tasks || !(id in me.tasks)) { say(`“${spot.name}” isn’t one of your tasks.`); return; }
+    if (isDone(value)) { say(`You already did “${TASK_NAMES[id]}”.`); return; }
+    if (spot.step === 2) {
+      if (value !== "halfway") {
+        say(`Do “${TASK_NAMES[id]}” first${roomOf(id) ? ` (${roomOf(id)})` : ""}, then come back here.`);
+        return;
+      }
+      openFinish(id);
+      return;
+    }
+    if (finish && value === "halfway") {
+      say(`Already done here. Now go${roomOf(finish.id) ? ` to ${roomOf(finish.id)}` : ""} and scan “${finish.name}”.`);
+      return;
+    }
     openTask(id);
   }
 
@@ -577,7 +614,8 @@
     $("task-msg").textContent = "";
     $("task").hidden = false;
     const message = (text) => { $("task-msg").textContent = text; };
-    taskCleanup = TASK_UI[id]($("task-body"), () => completeTask(id), message) || null;
+    const done = TASK_BY_ID[id].finish ? () => halfwayTask(id) : () => completeTask(id);
+    taskCleanup = TASK_UI[id]($("task-body"), done, message) || null;
     render(); // stops the camera while the task is open
   }
 
@@ -590,8 +628,9 @@
   }
 
   $("task-close").addEventListener("click", () => {
+    const halfway = game.players?.[myId]?.tasks?.[openTaskId] === "halfway";
     closeTask();
-    say("Task left unfinished. Scan it again to start over.");
+    say(halfway ? "Part 1 is saved. Scan the second spot to finish." : "Task left unfinished. Scan it again to start over.");
     render();
   });
 
@@ -606,6 +645,41 @@
       say(`Done: ${TASK_NAMES[id]}.`);
       render();
     }, 1500);
+  }
+
+  // First part of a two-part task done: save it, and tell the player where to finish.
+  // They can do other tasks before going there.
+  function halfwayTask(id) {
+    if (openTaskId !== id || !game.players?.[myId] || game.status !== "playing") return;
+    const finish = TASK_BY_ID[id].finish;
+    const where = roomOf(finish.id);
+    update(ref(db, `game/players/${myId}/tasks`), { [id]: "halfway" });
+    if (navigator.vibrate) navigator.vibrate(200);
+    const ok = el("button", { className: "btn", type: "button", textContent: "Got it" });
+    ok.addEventListener("click", () => {
+      closeTask();
+      say(`Next: ${finish.name}${where ? ` in ${where}` : ""}.`);
+      render();
+    });
+    $("task-msg").textContent = "";
+    $("task-body").replaceChildren(
+      el("p", { className: "task-next", textContent: `Part 1 done! Now go to ${where || "the other spot"} and scan the “${finish.name}” QR code to finish.` }),
+      el("p", { textContent: "You can do other tasks on the way." }),
+      ok);
+  }
+
+  // Scanning the second spot of a two-part task finishes it.
+  function openFinish(id) {
+    const finish = TASK_BY_ID[id].finish;
+    closeTask();
+    openTaskId = id;
+    $("task-title").textContent = finish.name;
+    $("task-room").textContent = roomOf(finish.id);
+    $("task-msg").textContent = "";
+    $("task-body").replaceChildren();
+    $("task").hidden = false;
+    completeTask(id);
+    render();
   }
 
   function shuffledOrder(n) {

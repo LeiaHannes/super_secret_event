@@ -6,6 +6,7 @@ A real-life version of Among Us for a group of friends playing in person (e.g. a
 
 - **Hosting:** GitHub Pages (static files only, public repo). No server of our own.
 - **Shared state:** Firebase Realtime Database (free Spark plan; stay on Spark so there's no billing). Every page subscribes to `/game` with `onValue` and re-renders on every change.
+- **Cache busting.** GitHub Pages lets browsers cache files for 10 minutes. A new page with an old cached `firebase.js` fails to import and used to sit on "Connecting…" forever. So pages load `firebase.js?v=N` and `style.css?v=N`: **bump N in index.html, host.html and qr.html whenever firebase.js or style.css changes.** If index.html's module never starts, a plain fallback script shows "The page didn't load properly…" after 10s.
 - **No build step.** Plain HTML/CSS/JS with ES modules. Firebase SDK v10.12.2 loaded from gstatic. QR scanning uses `html5-qrcode@2.3.8` from jsDelivr (global `Html5Qrcode`).
 - **The host laptop is the referee.** Phones (and later ESP32s) write requests and their own actions; the host page makes shared decisions: assigning roles, starting the voting timer, counting votes, ejecting, detecting wins. **The host page must stay open during a game.**
 - **Server time:** all timers use Firebase's clock (`.info/serverTimeOffset`, `now() = Date.now() + offset`) so phones agree.
@@ -19,8 +20,8 @@ A real-life version of Among Us for a group of friends playing in person (e.g. a
 
 - `index.html`: the player page (phones). Screens: loading, setup (Firebase not configured), join, lobby, busy (game already running), role (main game screen), meeting, ended. Only one screen is visible at a time via the `hidden` attribute. Overlays outside `<main>`: sabotage `#alert`, `#task` (an open task), `#map`.
 - `host.html`: the host page (laptop). Lobby roster, settings, room assignment, start/end controls, meeting/sabotage/task panels, and the referee logic.
-- `qr.html`: printable QR codes for every task and fix station, labeled with their rooms (uses `qrcode-generator@1.4.4` from jsDelivr). Linked from the host page.
-- `firebase.js`: Firebase config (real values pasted in), initializes the db, re-exports all `firebase-database` helpers, and exports `db`, `configured`, plus the shared game definitions: `PLAYER_COLORS` (`{ name, hex, file }`), `colorOf`, `TASKS`, `STATIONS`, `stationsFor`, `ROOMS`.
+- `qr.html`: printable QR codes for every task spot and fix station, labeled with what they are (task / part 1 or 2 of 2 / sabotage fix), their name, room, and the text they contain. The codes are fixed text (e.g. `task:puzzle`), so they never change and only need printing once (uses `qrcode-generator@1.4.4` from jsDelivr). Linked from the host page.
+- `firebase.js`: Firebase config (real values pasted in), initializes the db, re-exports all `firebase-database` helpers, and exports `db`, `configured`, plus the shared game definitions: `PLAYER_COLORS` (`{ name, hex, file }`), `colorOf`, `TASKS` (a two-part task has `finish: { id, name }`), `TASK_SPOTS` (every task QR spot, including finish spots), `isDone` (only `true` counts as done), `STATIONS`, `stationsFor`, `ROOMS`.
 - `style.css`: shared styles for both pages (dark theme, "duck yellow" buttons, `assets/background.jpg` starfield). The owner customizes styling themselves. Keep class names and ids stable, and don't restyle without being asked.
 - `assets/`: web-ready art built from the owner's source folder `Among Us/` by `tools/build_assets.py` (Pillow; ffmpeg for the videos). Don't edit assets by hand; change the source art and re-run the script. `Among Us/` holds the originals (GIFs, pptx "maker" files, full-size videos) and is never changed by the script.
   - `colors/<color>.gif` (animated crewmate, 360px) and `.png` (small cutout still for lists and the color picker).
@@ -44,7 +45,7 @@ game/
   o2Time            seconds to fix O2 before imposters win (default 60)
   votingTime        seconds (default 120)
   confirmEjects     bool, reveal ejected player's role (default true)
-  rooms             { <task id or station id>: room name from ROOMS }   (host setting)
+  rooms             { <task spot id or station id>: room name from ROOMS }   (host setting)
   sabotageReadyAt   server ms when imposters can sabotage again
   sabotage          { id, type: "o2" | "lights", by, startedAt,
                       endsAt (O2 only, set by host),
@@ -59,7 +60,7 @@ game/
     <pushId>        { name, color (index into PLAYER_COLORS), joinedAt,
                       role: "crewmate" | "imposter", killReadyAt,
                       dead, diedAt, ejected,
-                      tasks: { taskId: false | true },   (assigned at start)
+                      tasks: { taskId: false | "halfway" | true },   (assigned at start; "halfway" = two-part task, part 1 done)
                       emergencyUsed }
 ```
 
@@ -80,7 +81,7 @@ Phones store their own player id in localStorage (`crewnight-player-id`), so a r
 **Main game screen (same for crewmates and imposters, so nothing gives imposters away)**
 - Crew task bar at the top (crewmates' tasks only, dead ones included), then the QR scanner, "Your tasks" list with rooms, and a Map button (map image plus the player's task rooms).
 - QR scanner (rear camera). It only runs while that screen is visible with no task/map open, and stops on sleep/app switch/meeting. A "Turn on camera" fallback appears if it fails. Camera requires HTTPS, so it works on GitHub Pages but not via a laptop's LAN IP.
-- QR formats: `task:<id>` (ids in `TASKS`) and `fix:<station>` (ids in `STATIONS`). `handleCode` in index.html routes them. Same code is debounced for 3s.
+- QR formats: `task:<id>` (ids in `TASK_SPOTS`: task ids plus finish spots like `upload`) and `fix:<station>` (ids in `STATIONS`). `handleCode` in index.html routes them. Same code is debounced for 3s.
 - Picture buttons (`.art-btn`, `data-art`): a still shows normally; pressing plays the GIF once (a fresh blob URL each time restarts it), then the action runs. `ART_MS` holds each animation's length.
 - "Report body" (animation, confirm, then creates a meeting and clears any sabotage), "Emergency" (one per player per game, not during a sabotage; sets `emergencyUsed`), and "I'm dead" (confirm, then sets `dead`; for imposters it shows a private "imposters can't be killed" alert instead).
 - Dead players keep the scanner (ghosts still do tasks) but lose Report / Emergency / I'm dead and see a dead banner. `body[data-dead]` is set. Ghosts can't fix sabotages.
@@ -91,6 +92,7 @@ Phones store their own player id in localStorage (`crewnight-player-id`), so a r
   - `puzzle`: 3x3 shuffled pieces, tap two to swap.
   - `ducks`: type how many ducks are in the picture (`DUCK_COUNT` = 15; the goose doesn't count).
   - `download`, `dance`: watch the video to the end (no controls, so no skipping; "Keep going" if it pauses).
+  - `download` is two-part (`finish: upload`): after the video, a popup says to go scan "Upload data" in its room, and the task is saved as `"halfway"`. The player can do other tasks meanwhile; the task list shows "now upload data" with the upload room. Scanning `task:upload` finishes it (scanning it first says to download first). Halfway doesn't fill the task bar.
 - The host assigns each task and fix station a room (`game/rooms`), shown on phones and on `qr.html`.
 
 **Imposter controls** (inside the hidden role card; living imposters only)

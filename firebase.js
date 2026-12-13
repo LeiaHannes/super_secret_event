@@ -46,12 +46,21 @@ export const colorOf = (i) => PLAYER_COLORS[(Number(i) || 0) % PLAYER_COLORS.len
 
 // Tasks. A task's QR code contains "task:<id>", e.g. "task:puzzle".
 // The phone code for each one lives in index.html (TASK_UI).
+// A task with `finish` happens in two places: do the first part at "task:<id>", then the
+// player's task is "halfway" until they scan "task:<finish.id>" somewhere else to finish it.
 export const TASKS = [
   { id: "puzzle", name: "Fix the duck puzzle" },
   { id: "ducks", name: "Count the ducks" },
-  { id: "download", name: "Download data" },
+  { id: "download", name: "Download data", finish: { id: "upload", name: "Upload data" } },
   { id: "dance", name: "Watch the duck dance" },
 ];
+// Every task QR code spot: each task, plus the second spot of two-part tasks.
+export const TASK_SPOTS = TASKS.flatMap((t) => [
+  { id: t.id, name: t.name, task: t.id, step: t.finish ? 1 : 0 },
+  ...(t.finish ? [{ id: t.finish.id, name: t.finish.name, task: t.id, step: 2 }] : []),
+]);
+// A player's task value is false (not started), "halfway" (two-part task, first part done) or true (done).
+export const isDone = (value) => value === true;
 
 // Sabotage fix stations. A station's QR code contains "fix:<id>", e.g. "fix:o2-a".
 // A sabotage is fixed once every one of its stations has been scanned.

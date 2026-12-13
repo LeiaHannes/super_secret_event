@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>HOST: Among Us</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <main>
@@ -103,8 +103,8 @@
 
 <script type="module">
   import {
-    db, configured, ref, onValue, set, update, remove, colorOf, TASKS, STATIONS, stationsFor, ROOMS,
-  } from "./firebase.js";
+    db, configured, ref, onValue, set, update, remove, colorOf, TASKS, TASK_SPOTS, isDone, STATIONS, stationsFor, ROOMS,
+  } from "./firebase.js?v=3";
 
   const MIN_PLAYERS = 3; // lower this temporarily if you want to test with fewer devices
   const DEFAULT_KILL_COOLDOWN = 30;     // seconds
@@ -248,9 +248,9 @@
     let done = 0, total = 0;
     for (const p of Object.values(game.players || {})) {
       if (p.role !== "crewmate") continue;
-      for (const finished of Object.values(p.tasks || {})) {
+      for (const value of Object.values(p.tasks || {})) {
         total++;
-        if (finished) done++;
+        if (isDone(value)) done++; // "halfway" doesn't count yet
       }
     }
     return { done, total };
@@ -361,7 +361,7 @@
   // One dropdown per task and fix station, to say which room its QR code is in.
   function renderRooms() {
     const places = [
-      ...TASKS.map((t) => ({ id: t.id, name: `Task: ${t.name}` })),
+      ...TASK_SPOTS.map((t) => ({ id: t.id, name: `Task: ${t.name}${t.step ? ` (part ${t.step} of 2)` : ""}` })),
       ...STATIONS.map((s) => ({ id: s.id, name: `Fix: ${s.name}` })),
     ];
     const rooms = game.rooms || {};
