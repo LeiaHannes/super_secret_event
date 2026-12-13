@@ -348,15 +348,20 @@
     setSrc($("lobby-crewmate"), `assets/colors/${mine.file}.gif`);
     $("lobby-crewmate").alt = `${mine.name} crewmate`;
 
-    const takenBy = new Map(list.filter(([id]) => id !== myId).map(([, p]) => [Number(p.color), p.name]));
+    // Colors can be shared, so more players than colors can play. The label says who else has each one.
+    const others = new Map();
+    for (const [id, p] of list) {
+      if (id === myId) continue;
+      const i = Number(p.color);
+      others.set(i, [...(others.get(i) || []), p.name]);
+    }
     $("color-picker").replaceChildren(...PLAYER_COLORS.map((c, i) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "color-choice";
       button.style.setProperty("--c", c.hex);
       button.setAttribute("aria-pressed", String(Number(me.color) === i));
-      button.disabled = takenBy.has(i);
-      button.setAttribute("aria-label", takenBy.has(i) ? `${c.name}, taken by ${takenBy.get(i)}` : c.name);
+      button.setAttribute("aria-label", others.has(i) ? `${c.name}, also ${others.get(i).join(", ")}` : c.name);
       const img = document.createElement("img");
       img.src = `assets/colors/${c.file}.png`;
       img.alt = "";
@@ -366,14 +371,9 @@
     }));
   }
 
-  // A transaction so two players can't grab the same color at the same moment.
   function pickColor(i) {
-    runTransaction(ref(db, "game/players"), (players) => {
-      if (!players?.[myId]) return; // cancel
-      if (Object.entries(players).some(([id, p]) => id !== myId && Number(p.color) === i)) return;
-      players[myId].color = i;
-      return players;
-    });
+    if (!game.players?.[myId]) return;
+    update(ref(db, `game/players/${myId}`), { color: i });
   }
 
   // ---------- Main game screen ----------
@@ -1144,10 +1144,10 @@
     }
     err.textContent = "";
 
-    // Start with the first free color; the player can change it in the lobby.
-    const used = new Set(Object.values(players).map((p) => Number(p.color)));
-    let color = PLAYER_COLORS.findIndex((_, i) => !used.has(i));
-    if (color < 0) color = Object.keys(players).length % PLAYER_COLORS.length;
+    // Start with the least-used color (a free one while there are any); the player can change it in the lobby.
+    const uses = PLAYER_COLORS.map(() => 0);
+    for (const p of Object.values(players)) uses[(Number(p.color) || 0) % uses.length]++;
+    const color = uses.indexOf(Math.min(...uses));
 
     $("join-btn").disabled = true;
     joining = true;

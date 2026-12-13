@@ -70,13 +70,13 @@ Phones store their own player id in localStorage (`crewnight-player-id`), so a r
 
 **Joining and lobby**
 - The join page is deliberately plain and says nothing about the game: `style.css` is linked with `media="not all"` and `show()` switches it on only for screens a joined player sees (`PLAIN` in index.html lists the plain ones). The tab title is "Join" until then.
-- Name entry (max 16 chars, case-insensitive duplicates blocked), first free color auto-assigned, live lobby list, leave button.
-- Color picker in the lobby: 12 crewmate colors, one player per color (enforced with a transaction on `game/players`). The player's animated crewmate shows above it. Lists everywhere use the small crewmate stills (`.avatar`).
+- Name entry (max 16 chars, case-insensitive duplicates blocked), least-used color auto-assigned, live lobby list, leave button.
+- Color picker in the lobby: 12 crewmate colors, shareable (several players can pick the same color, so there's no player limit; names tell them apart). The player's animated crewmate shows above it. Lists everywhere use the small crewmate stills (`.avatar`).
 - Host: live roster with remove (✕), imposter count stepper (max `floor((n-1)/2)`), minimum 3 players (`MIN_PLAYERS` in host.html), "Reset players".
 
 **Roles**
 - Host shuffles and writes all roles in one multi-path update.
-- Role is hidden behind a "Show role" toggle. `body[data-reveal="crewmate|imposter"]` is set while it's showing (the CSS floods the screen with that color). Imposters see their partners.
+- Role is hidden behind a "Show role" toggle. `body[data-reveal="crewmate|imposter"]` is set while it's showing (the role shows on the normal space background; the attribute is there for styling). Imposters see their partners.
 
 **Main game screen (same for crewmates and imposters, so nothing gives imposters away)**
 - Crew task bar at the top (crewmates' tasks only, dead ones included), then the QR scanner, "Your tasks" list with rooms, and a Map button (map image plus the player's task rooms).
